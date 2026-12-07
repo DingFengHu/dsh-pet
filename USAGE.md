@@ -14,6 +14,7 @@
 | OpenRouter · Jev  | 账户余额 / 总充值；Key 剩余 / 上限、限额周期、UTC 日 / 周 / 月已用     | OpenRouter Key 只读 `GET /api/v1/key` 与 `/api/v1/credits`；账户余额读不到（普通 Key 无权限）时只显示 Key 部分并注明原因                               |
 
 - 面板可见时每 60 秒刷新一次，有来源正在读取时 3 秒后再取。面板关着时每 3 分钟后台预热一次 Codex / Claude 套餐、DeepSeek 与 OpenRouter 余额（不开浏览器标签），点开即是新数；走专用 Chrome 标签的 Codex API 赠送额度与 Claude API 仍只在面板打开时读取。
+- Codex API 赠送余额只合计 Credit grants 明细中仍有效的 Available 记录，兼容 `$` 和 `US$`；不使用包含历史赠送额的页头总数。
 - 每个来源独立节流与缓存：套餐 1 分钟，API 用量 10 分钟，OpenAI 赠送额度页 6 小时。点刷新按钮可提前读取（各来源仍有最短间隔）。
 - 某个来源失败只影响它自己那一块：有旧数据时标黄并注明数据时间，从未成功时标红。
 

@@ -130,6 +130,8 @@ export interface OpenAiGrants {
   readonly nextResetAt: number | null;
 }
 
+// 页面就绪检查和金额解析必须识别同一种明细行，不能误认页头总额。
+const grantRow = /(\w{3} \d{1,2}, \d{4})\s+(\w[\w ]*?)\s+(?:US)?(\$[\d,.]+)\s*\/\s*(?:US)?(\$[\d,.]+)\s+(\w{3} \d{1,2}, \d{4}|-)/g;
 const money = (s: string): number => Number.parseFloat(s.replace(/[$,]/g, ''));
 const utcDay = (s: string): number | null => {
   const t = Date.parse(s + ' 00:00:00 UTC');
@@ -151,8 +153,7 @@ export function parseOpenAiGrants(text: string, now = Date.now()): OpenAiGrants 
     grant: number;
     expiresAt: number | null;
   }> = [];
-  const re = /(\w{3} \d{1,2}, \d{4})\s+(\w[\w ]*?)\s+(\$[\d,.]+)\s*\/\s*(\$[\d,.]+)\s+(\w{3} \d{1,2}, \d{4})/g;
-  for (let m = re.exec(text); m; m = re.exec(text))
+  for (const m of text.matchAll(grantRow))
     rows.push({
       receivedAt: utcDay(m[1]),
       state: m[2].trim(),
@@ -161,7 +162,7 @@ export function parseOpenAiGrants(text: string, now = Date.now()): OpenAiGrants 
       expiresAt: utcDay(m[5]),
     });
   if (!rows.length && !/no credit grants/i.test(text)) throw new Error('无法识别 OpenAI 赠送额度页面。');
-  const live = rows.filter((g) => /available/i.test(g.state) && (!g.expiresAt || g.expiresAt > now));
+  const live = rows.filter((g) => /^available$/i.test(g.state) && (!g.expiresAt || g.expiresAt > now));
   const starts = live.map((g) => g.receivedAt).filter((t): t is number => t !== null);
   const ends = live.map((g) => g.expiresAt).filter((t): t is number => t !== null);
   return {
@@ -177,7 +178,7 @@ const GRANTS_PAGE_TEXT = `(async () => {
   for (let i = 0; i < 60; i++) {
     const main = document.querySelector('main');
     const text = main ? main.innerText : '';
-    if (/RECEIVED[\\s\\S]*EXPIRES/.test(text) && (/\\$[\\d,.]+\\s*\\/\\s*\\$[\\d,.]+\\s+\\w{3} \\d{1,2}, \\d{4}/.test(text) || /no credit grants/i.test(text))) return text;
+    if (${grantRow}.test(text) || (/received[\\s\\S]*expires/i.test(text) && /no credit grants/i.test(text))) return text;
     if (/log in|sign up/i.test(document.title + ' ' + text.slice(0, 200)) && !/Credit Grants/.test(text)) throw new Error('AUTH');
     await new Promise((r) => setTimeout(r, 500));
   }

@@ -87,6 +87,13 @@ test('OpenAI Credit grants 页：只合计未过期的 Available 行', () => {
   assert.throws(() => parseOpenAiGrants('garbage'), /无法识别/);
 });
 
+test('OpenAI Credit grants：识别 US$ 金额，忽略失效行和页头汇总', () => {
+  const text = 'US$70.00 / US$90.00\nReceived\tState\tBalance\tExpires\nDec 05, 2026\tAvailable\tUS$12.34 / US$20.00\tJan 05, 2027\nNov 05, 2026\tUnavailable\tUS$10.00 / US$20.00\t-';
+  assert.deepEqual(parseOpenAiGrants(text, Date.UTC(2026, 11, 6)), {
+    grantUsd: 20, remainingUsd: 12.34, cycleStart: Date.UTC(2026, 11, 5), nextResetAt: Date.UTC(2027, 0, 5),
+  });
+});
+
 test('OpenAI Key 汇总：未知 Key 的花费计入总额；余额缺失时按花费推算', () => {
   const r = summarizeOpenAiKeys(
     {
