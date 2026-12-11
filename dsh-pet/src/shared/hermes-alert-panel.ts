@@ -54,6 +54,17 @@ export const HERMES_ALERT_CSS = [
   // 用户 2026-12-11：标题和正文要能拖选复制；宿主页面整体是 user-select:none，这里单独放开。
   '.dsh-pet-hermes-title,.dsh-pet-hermes-msg{-webkit-user-select:text;user-select:text;cursor:text}',
   '.dsh-pet-hermes-title::selection,.dsh-pet-hermes-msg ::selection,.dsh-pet-hermes-msg::selection{background:#c9d4f5;color:#1b2756}',
+  // 复制做成右上角的小图标（用户 2026-12-11：按钮太大挡操作）。平时半透明，悬停才显眼；标题右侧让出位置。
+  '.dsh-pet-hermes{position:relative}',
+  '.dsh-pet-hermes-title{padding-right:calc(var(--f)*1.1)}',
+  '.dsh-pet-hermes-copy{position:absolute;top:0;right:0;display:flex;align-items:center;justify-content:center;',
+  'width:calc(var(--f)*0.95);height:calc(var(--f)*0.95);padding:0;border:none;border-radius:calc(var(--f)*0.25);',
+  'background:transparent;color:#8a94bd;opacity:.55;cursor:pointer;transition:opacity .15s ease,background .15s ease}',
+  '.dsh-pet-hermes-copy:hover{opacity:1;background:#e9ecf7;color:#2c3f86}',
+  '.dsh-pet-hermes-copy.is-done{opacity:1;color:#2f8a4e}',
+  '.dsh-pet-hermes-copy.is-failed{opacity:1;color:#b5523b}',
+  '.dsh-pet-hermes-copy:focus-visible{outline:calc(var(--f)*0.08) solid #6d86d8;outline-offset:0}',
+  '.dsh-pet-hermes-copy svg{width:62%;height:62%;display:block}',
   '.dsh-pet-hermes-status{font-size:calc(var(--f)*0.62);color:#b5523b}',
   // 状态行是 aria-live 区，不能 display:none；空的时候只抵消 flex 间距。
   '.dsh-pet-hermes-status:empty{margin-top:calc(var(--f)*-0.2)}',
@@ -84,6 +95,36 @@ export interface HermesAlertView {
   readonly alert: HermesAlert;
   readonly stale: boolean;
   readonly count: number;
+}
+
+/** 复制图标的三种状态：复制（两张叠放的纸）、已复制（对勾）、失败（叉）。 */
+const COPY_ICONS = {
+  copy: ['M9 9h10v12H9z', 'M5 15V3h10'],
+  done: ['M4 12.5l5 5L20 6.5'],
+  failed: ['M6 6l12 12', 'M18 6L6 18'],
+} as const;
+
+function paintCopyIcon(button: HTMLButtonElement, kind: keyof typeof COPY_ICONS): void {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const d of COPY_ICONS[kind]) {
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', d);
+    svg.appendChild(path);
+  }
+  button.replaceChildren(svg);
+  const label = kind === 'done' ? '已复制' : kind === 'failed' ? '复制失败' : '复制';
+  button.title = label;
+  button.setAttribute('aria-label', label);
+  button.classList.toggle('is-done', kind === 'done');
+  button.classList.toggle('is-failed', kind === 'failed');
 }
 
 /** 网页端默认的复制：异步剪贴板接口，失败（无焦点、无权限）返回 false。 */
@@ -131,12 +172,12 @@ export function createHermesAlertPanel(options: {
   ack.textContent = '知道了';
   const copy = document.createElement('button');
   copy.type = 'button';
-  copy.className = 'dsh-pet-hermes-btn';
-  copy.textContent = '复制';
+  copy.className = 'dsh-pet-hermes-copy';
+  paintCopyIcon(copy, 'copy');
   const actions = document.createElement('div');
   actions.className = 'dsh-pet-hermes-actions';
-  actions.append(open, ack, copy);
-  el.append(title, message, status, actions);
+  actions.append(open, ack);
+  el.append(copy, title, message, status, actions);
   let view: HermesAlertView | null = null;
   let pending = false;
   let acknowledgedId: string | null = null;
@@ -197,11 +238,11 @@ export function createHermesAlertPanel(options: {
         .catch(() => false)
         .then((ok) => {
           if (disposed) return;
-          copy.textContent = ok ? '已复制' : '复制失败';
+          paintCopyIcon(copy, ok ? 'done' : 'failed');
           if (copiedTimer) clearTimeout(copiedTimer);
           copiedTimer = setTimeout(() => {
             copiedTimer = null;
-            if (!disposed) copy.textContent = '复制';
+            if (!disposed) paintCopyIcon(copy, 'copy');
           }, 1500);
         });
     },
