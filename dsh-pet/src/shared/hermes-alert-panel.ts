@@ -3,6 +3,7 @@ import { ROUTE_PATH } from './constants.ts';
 import { postAction } from './state.ts';
 import { safeHermesUrl, type HermesAlert } from './hermes-alerts.ts';
 import { stopAlertSpeech } from './voice.ts';
+import { MARKDOWN_LITE_CSS, renderMarkdownLite } from './markdown-lite.ts';
 
 /** 在途请求只活到 10 秒超时，切换待办或重挂面板不会重复确认。 */
 const pendingAcks = new Map<string, Promise<boolean>>();
@@ -71,7 +72,7 @@ function injectHermesAlertCss(): void {
   if (document.querySelector('style[data-plugin-css="dsh-pet/hermes-alert"]') !== null) return;
   const tag = document.createElement('style');
   tag.setAttribute('data-plugin-css', 'dsh-pet/hermes-alert');
-  tag.textContent = HERMES_ALERT_CSS;
+  tag.textContent = HERMES_ALERT_CSS + MARKDOWN_LITE_CSS;
   document.head.appendChild(tag);
 }
 
@@ -113,6 +114,16 @@ export function createHermesAlertPanel(options: { open: (url: string) => void; b
   let acknowledgedId: string | null = null;
   let error = '';
   let disposed = false;
+  let renderedMessage: string | null = null;
+  // 正文里的链接与「查看对话」走同一条打开路径（桌面端主进程再校验协议后交系统浏览器）。
+  const openLink = (href: string): void => {
+    try {
+      options.open(href);
+    } catch {
+      error = '无法打开链接';
+      paint();
+    }
+  };
   const controller = new AbortController();
   // 只隔离事件，不 preventDefault，保留按钮的键盘激活及焦点行为。
   for (const name of ['pointerdown', 'pointerup', 'click', 'contextmenu']) {
@@ -121,7 +132,12 @@ export function createHermesAlertPanel(options: { open: (url: string) => void; b
   function paint(): void {
     if (!view || disposed) return;
     title.textContent = hermesTitle(view.alert.title, view.count);
-    message.textContent = view.alert.message;
+    // 正文按 Markdown 安全渲染（用户 2026-12-11：别再露星号和 [文字](链接) 原文）；只在内容变了时重建，
+    // 免得每次状态刷新都把用户正在点的链接节点换掉。
+    if (renderedMessage !== view.alert.message) {
+      renderedMessage = view.alert.message;
+      renderMarkdownLite(message, renderedMessage, openLink);
+    }
     // 用户 2026-11-06 要求：不再显示数据新鲜度提示，只留确认失败/等待同步。
     status.textContent = error || (acknowledgedId === view.alert.id ? '已确认，等待同步' : '');
     open.disabled = !safeHermesUrl(view.alert.url);
