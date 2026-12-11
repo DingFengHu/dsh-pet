@@ -179,7 +179,8 @@ function inlineToPlain(nodes: readonly MdInline[], urls: UrlMode): string {
       out += urls === 'keep' || urls === 'copy' ? (node.href ?? '') : urls === 'word' ? '链接' : '';
     else if (node.kind === 'link' && urls === 'copy' && node.href) {
       const label = inlineToPlain(node.children, urls);
-      out += label && label !== node.href ? `${label}（${node.href}）` : node.href;
+      const same = label === node.href || `${label}/` === node.href;
+      out += label && !same ? `${label}（${node.href}）` : node.href;
     } else out += inlineToPlain(node.children, urls);
   }
   return out;
@@ -252,10 +253,14 @@ export function renderMarkdownLite(target: HTMLElement, text: string, open: (hre
         a.href = href;
         a.rel = 'noopener noreferrer';
         a.title = href;
+        // 用户 2026-12-11 要能拖选复制：链接不当拖拽源，从链接上开始拖也是选字。
+        a.draggable = false;
         build(node.children, a);
         // 气泡窗口本身绝不导航：拦下默认行为，交给调用方用系统浏览器打开。
         a.addEventListener('click', (event) => {
           event.preventDefault();
+          // 拖选结束在链接上也会触发 click：有选中的文字就当在选字，不打开。
+          if ((doc.getSelection?.()?.toString() ?? '') !== '') return;
           open(href);
         });
         a.addEventListener('auxclick', (event) => event.preventDefault());

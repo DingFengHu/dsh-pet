@@ -436,10 +436,17 @@ test('原生 IPC 白名单仅打开安全 Hermes/网页，不调用 DSH 或执�
   const handlers = new Map(),
     opened = [];
   const win = { isDestroyed: () => false };
+  const stranger = {};
+  const strangerWin = { isDestroyed: () => false };
+  const copied = [];
   const sandbox = {
     require: (name) =>
       name === 'electron'
-        ? { BrowserWindow: { fromWebContents: () => win }, screen: {} }
+        ? {
+            BrowserWindow: { fromWebContents: (sender) => (sender === stranger ? strangerWin : win) },
+            clipboard: { writeText: (t) => copied.push(t) },
+            screen: {},
+          }
         : name === '../hermes-url.js'
           ? { safeHermesUrl }
           : { decideWindowIgnore() {} },
@@ -450,7 +457,10 @@ test('原生 IPC 白名单仅打开安全 Hermes/网页，不调用 DSH 或执�
   };
   vm.runInNewContext(nativeFile('main/ipc.js'), sandbox);
   sandbox.module.exports.registerIpc({
-    ipcMain: { on: (name, handler) => handlers.set(name, handler) },
+    ipcMain: {
+      on: (name, handler) => handlers.set(name, handler),
+      handle: (name, handler) => handlers.set(name, handler),
+    },
     petWindows: { state: { windows: new Map([['blue', win]]) } },
     shell: { openExternal: async (url) => opened.push(url) },
     openTarget: 'desktop',
@@ -466,4 +476,15 @@ test('原生 IPC 白名单仅打开安全 Hermes/网页，不调用 DSH 或执�
     handlers.get('pet:open-hermes')({ sender: {} }, { url });
   }
   assert.deepEqual(opened, [alert.url, 'https://example.test/#/session']);
+  // 复制：只认宠物窗口、只收非空字符串、超长截断。
+  const copy = handlers.get('pet:copy-text');
+  assert.equal(copy({ sender: stranger }, 'x'), false);
+  assert.equal(copy({ sender: {} }, { text: 'x' }), false);
+  assert.equal(copy({ sender: {} }, ''), false);
+  assert.equal(copy({ sender: {} }, '老大，测试\n正文'), true);
+  assert.equal(copy({ sender: {} }, 'a'.repeat(30000)), true);
+  assert.deepEqual(
+    copied.map((t) => t.length),
+    [8, 20000],
+  );
 });

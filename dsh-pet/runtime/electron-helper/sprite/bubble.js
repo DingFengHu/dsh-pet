@@ -80,6 +80,27 @@ Object.assign(PetSprite.prototype, {
     this.bubble.classList.toggle('is-below', below);
   },
 
+  /** 拖选提醒文字的租约：期间光标出气泡也不穿透（见 syncInputRegions 的 dragging）。 */
+  beginTextSelect() {
+    if (this.textSelecting) return;
+    this.textSelecting = true;
+    const end = () => this.endTextSelect();
+    this.textSelectAc = new AbortController();
+    const opts = { once: true, signal: this.textSelectAc.signal };
+    window.addEventListener('pointerup', end, opts);
+    window.addEventListener('pointercancel', end, opts);
+    window.addEventListener('blur', end, opts);
+    this.syncInputRegions();
+  },
+
+  endTextSelect() {
+    if (!this.textSelecting) return;
+    this.textSelecting = false;
+    this.textSelectAc?.abort();
+    this.textSelectAc = null;
+    this.syncInputRegions();
+  },
+
   renderBubble() {
     // 待办面板占气泡槽且优先级最高：它是用户主动打开的窗口，其余气泡一律让位。
     // 面板是外部塞进来的 DOM，重建 innerHTML 会把它自己抹掉，所以这一段只补显隐与让位。
@@ -106,7 +127,12 @@ Object.assign(PetSprite.prototype, {
           open: (url) => window.petBridge.openHermesConversation(url),
           copy: (text) => window.petBridge.copyText(text),
         });
-        this.hermesPanel.el.addEventListener('pointerdown', () => window.petBridge.requestKeyboardFocus());
+        this.hermesPanel.el.addEventListener('pointerdown', (e) => {
+          window.petBridge.requestKeyboardFocus();
+          // 在文字上按下左键 = 可能要拖选：挂拖选租约直到松手（按钮不算）。
+          if (e.button === 0 && !(e.target && typeof e.target.closest === 'function' && e.target.closest('button')))
+            this.beginTextSelect();
+        });
         this.bubble.appendChild(this.hermesPanel.el);
       }
       this.hermesPanel.update({ alert, stale: this.hermesAlerts.stale, count: this.hermesAlerts.alerts.length });
