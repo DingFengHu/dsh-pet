@@ -1,5 +1,5 @@
 'use strict';
-const { BrowserWindow, screen } = require('electron');
+const { BrowserWindow, clipboard, screen } = require('electron');
 const { decideWindowIgnore } = require('../pointer-target.js');
 const { safeHermesUrl } = require('../hermes-url.js');
 /**
@@ -226,6 +226,15 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute, usageWi
     shell.openExternal(target).catch(() => {
       console.warn('[dsh-pet-desktop-helper] 无法打开 Hermes 对话');
     });
+  });
+
+  // 提醒气泡「复制」按钮：只认宠物窗口，只写纯文本，超长截断（正文本身有上限，这里兜底）。
+  ipcMain.handle('pet:copy-text', (event, text) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || win.isDestroyed() || ![...petWindows.state.windows.values()].includes(win)) return false;
+    if (typeof text !== 'string' || text.length === 0) return false;
+    clipboard.writeText(text.slice(0, 20000));
+    return true;
   });
 
   // Shift+左键点宠物：开关 AI 用量面板。只认宠物窗口发来的请求。

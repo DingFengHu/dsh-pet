@@ -53,6 +53,10 @@ contextBridge.exposeInMainWorld('petBridge', {
   requestKeyboardFocus() {
     ipcRenderer.send('pet:request-keyboard-focus');
   },
+  // 提醒气泡「复制」按钮：交主进程写系统剪贴板（不依赖窗口焦点），只收字符串、限长。
+  copyText(text) {
+    return ipcRenderer.invoke('pet:copy-text', String(text ?? ''));
+  },
   // 只接受提醒链接的固定 IPC，不暴露任意系统命令。
   openHermesConversation(url) {
     ipcRenderer.send('pet:open-hermes', { url });

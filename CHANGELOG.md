@@ -1,5 +1,12 @@
 # 定制变更记录
 
+## 2026-12-11 提醒气泡文字可选中复制，新增「复制」按钮（0.4.3-dfh.29）
+
+- 现象：虎妞、Claude、DSH 等推送气泡里的字拖鼠标选不中，没法复制。
+- 原因：桌面窗口全局 `user-select: none`（防拖宠物时误选），提醒面板继承了它；右键菜单又被屏蔽。
+- 改动：提醒气泡的标题和正文单独放开 `user-select: text`，可直接拖选后 Ctrl+C。按钮行新增「复制」，一键把「标题 + 正文」写进剪贴板：正文去掉 Markdown 符号，`[文字](链接)` 写成「文字（链接）」，网址不丢；点完按钮显示「已复制」1.5 秒。桌面端经主进程 `clipboard.writeText` 写入（新 IPC `pet:copy-text`，只认宠物窗口、限长 2 万字），不依赖窗口焦点；网页端用 `navigator.clipboard`。
+- 不变：「查看对话」「知道了」、朗读、链接点击行为。
+
 ## 2026-12-11 推送气泡按 Markdown 显示，朗读不念符号（0.4.3-dfh.28）
 
 - 现象：虎妞转来的消息在气泡里露出 `**Absolute Power Electric**` 的星号，链接显示成 `[查看原邮件](https://mail.google.com/...)` 原文；语音朗读也把星号念出来。
@@ -67,6 +74,7 @@
 - 现象：日志反复出现 `Uncaught TypeError: S.isTypingTarget is not a function (sprite/init.js:189)`，桌面端焦点进入按钮等元素时触发。
 - 原因：`src/shared/hotkey.ts` 没有经 `src/shared/index.ts` 导出，桌面 `window.PetShared` 上缺这个函数。
 - 改动：`index.ts` 补 `export * from './hotkey.ts'`；新增 `src/shared/index-exports.test.ts`，扫描桌面运行时所有 `S.名字`，确认共享层都有导出（修复前该测试只报出 isTypingTarget 一项）。
+
 ## 2026-11-08 点「知道了」停止这一条的语音（0.4.3-dfh.19）
 
 - 需求：推送气泡朗读时，用户点「知道了」就停止这一条的语音播报。
