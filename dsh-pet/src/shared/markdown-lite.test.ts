@@ -228,4 +228,5 @@ test('复制文本去掉 Markdown 符号，具名链接保留网址', () => {
     'Absolute Power 已发货\n• 查看原邮件（https://mail.example.com/x）\n裸链 https://a.example.com/b',
   );
   assert.equal(markdownToCopy('[javascript:alert(1)](javascript:alert(1))'), 'javascript:alert(1)');
+  assert.match(markdownToCopy('[https://a.example.com](https://a.example.com)'), /^https:\/\/a\.example\.com\/?$/);
 });

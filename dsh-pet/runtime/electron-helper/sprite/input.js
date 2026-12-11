@@ -283,7 +283,8 @@ Object.assign(PetSprite.prototype, {
         rects.push({ x: toScreen(r.x), y: toScreen(r.y), width: toScreen(r.width), height: toScreen(r.height) });
       }
     }
-    const input = { dragging: this.dragState.active, rects };
+    // 拖选提醒文字时也挂租约：光标拖出气泡不能翻成穿透，否则松手落到下面的窗口、选区断掉。
+    const input = { dragging: this.dragState.active || !!this.textSelecting, rects };
     const key = JSON.stringify(input);
     if (key === this._inputRegions) return;
     this._inputRegions = key;
@@ -305,6 +306,8 @@ Object.assign(PetSprite.prototype, {
    * 光标离开身体时 pointerleave 未必派发，提示会赖在屏幕上不走；几何判定与穿透翻转同源才只有一种口径。
    */
   onMouseMove(e) {
+    // 拖选租约兜底：按键已松开却没收到 pointerup，就地收尾，别让窗口一直不穿透。
+    if (this.textSelecting && e.buttons === 0) this.endTextSelect();
     // 拖拽态下所有按键已松开：说明 pointerup/pointercancel/lostpointercapture 全丢了，
     // 就地按松手收尾，否则 dragState.active 与 inputBusy 永久为 true（穿透永不恢复）。
     if (this.dragState.active && e.buttons === 0) {
