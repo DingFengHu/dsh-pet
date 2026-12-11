@@ -5,6 +5,8 @@
  * 纯函数无副作用：帧形状不匹配或不认识的类型一律返回 null，不弹也不报错。
  * @module dsh-pet/src/shared/notify
  */
+import { markdownToPlain } from './markdown-lite.ts';
+
 /** 通知图标文件名（不含扩展名）；浏览器半侧拼完整 URL：/dsh-pet-7340/pic/<name>.png。 */
 export const NOTIFY_ICONS = {
   done: 'notify-done',
@@ -80,7 +82,8 @@ export function frameToToast(
         // 再缀一个「对话完成」只是占位，多会话时反而挤掉了认人的信息。
         return {
           title: sessionNameOf(sessionTitle) ?? '对话完成',
-          body: text ? truncate(text) : '',
+          // 回复正文多是 Markdown，系统通知不能渲染格式，先去符号。
+          body: text ? truncate(markdownToPlain(text)) : '',
           icon: NOTIFY_ICONS.done,
         };
       }

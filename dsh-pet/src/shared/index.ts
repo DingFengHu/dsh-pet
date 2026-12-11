@@ -24,6 +24,7 @@ export * from './work-status.ts';
 export * from './state.ts';
 export * from './hermes-alerts.ts';
 export * from './hermes-alert-panel.ts';
+export * from './markdown-lite.ts';
 export * from './bubble-hold.ts';
 export * from './hotkey.ts';
 export * from './display-hotkey.ts';

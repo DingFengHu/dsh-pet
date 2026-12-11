@@ -115,7 +115,8 @@ Object.assign(PetSprite.prototype, {
         this.spokenAlertIds.add(alert.id);
         const head = S.hermesTitle(alert.title);
         // 传提醒 id：点「知道了」时面板按它停掉这一条的朗读。
-        S.speakAlert(head + (/[：:。！？!?]$/.test(head) ? '' : '。') + alert.message, alert.id);
+        // 正文先去掉 Markdown 符号再念：星号、链接地址不念（用户 2026-12-11）。
+        S.speakAlert(head + (/[：:。！？!?]$/.test(head) ? '' : '。') + S.markdownToSpeech(alert.message), alert.id);
       }
       this.bubble.classList.remove('is-whisper', S.MEME_BUBBLE_CLASS);
       this.bubble.classList.add('is-on', 'is-clickable');
