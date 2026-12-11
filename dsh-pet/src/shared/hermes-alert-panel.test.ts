@@ -50,7 +50,10 @@ test('标题与正文可拖选复制，复制按钮写入标题加纯文本正�
     '虎妞说：\n到货了\n单号（https://t.example.com/1）',
   );
   const panel = readFileSync(new URL('./hermes-alert-panel.ts', import.meta.url), 'utf8');
-  assert.match(panel, /actions\.append\(open, ack, copy\)/);
+  // 复制是右上角小图标，不占按钮行（用户 2026-12-11）。
+  assert.match(panel, /actions\.append\(open, ack\);/);
+  assert.match(panel, /el\.append\(copy, title,/);
+  assert.match(HERMES_ALERT_CSS, /\.dsh-pet-hermes-copy\{position:absolute;top:0;right:0/);
   const bubble = readFileSync(new URL('../../runtime/electron-helper/sprite/bubble.js', import.meta.url), 'utf8');
   assert.match(bubble, /copy: \(text\) => window\.petBridge\.copyText\(text\)/);
 });
