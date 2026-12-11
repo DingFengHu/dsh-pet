@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
+  markdownToCopy,
   markdownToPlain,
   markdownToSpeech,
   parseInline,
@@ -217,4 +218,14 @@ test('所有推送入口共用同一份函数：面板渲染、桌面朗读、�
   assert.match(bubble, /S\.speakAlert\([^;]*S\.markdownToSpeech\(alert\.message\)/);
   const notify = readFileSync(new URL('./notify.ts', import.meta.url), 'utf8');
   assert.match(notify, /truncate\(markdownToPlain\(text\)\)/);
+});
+
+test('复制文本去掉 Markdown 符号，具名链接保留网址', () => {
+  assert.equal(
+    markdownToCopy(
+      '**Absolute Power** 已发货\n- [查看原邮件](https://mail.example.com/x)\n裸链 https://a.example.com/b',
+    ),
+    'Absolute Power 已发货\n• 查看原邮件（https://mail.example.com/x）\n裸链 https://a.example.com/b',
+  );
+  assert.equal(markdownToCopy('[javascript:alert(1)](javascript:alert(1))'), 'javascript:alert(1)');
 });

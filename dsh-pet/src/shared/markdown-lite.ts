@@ -169,15 +169,18 @@ export function parseMarkdownLite(text: string): MdLine[] {
 }
 
 /** 链接与裸网址在纯文本里的写法。 */
-type UrlMode = 'keep' | 'word' | 'drop';
+type UrlMode = 'keep' | 'word' | 'drop' | 'copy';
 
 function inlineToPlain(nodes: readonly MdInline[], urls: UrlMode): string {
   let out = '';
   for (const node of nodes) {
     if (node.kind === 'text' || node.kind === 'code') out += node.text;
     else if (node.kind === 'link' && node.bare)
-      out += urls === 'keep' ? (node.href ?? '') : urls === 'word' ? '链接' : '';
-    else out += inlineToPlain(node.children, urls);
+      out += urls === 'keep' || urls === 'copy' ? (node.href ?? '') : urls === 'word' ? '链接' : '';
+    else if (node.kind === 'link' && urls === 'copy' && node.href) {
+      const label = inlineToPlain(node.children, urls);
+      out += label && label !== node.href ? `${label}（${node.href}）` : node.href;
+    } else out += inlineToPlain(node.children, urls);
   }
   return out;
 }
@@ -189,6 +192,15 @@ function inlineToPlain(nodes: readonly MdInline[], urls: UrlMode): string {
 export function markdownToPlain(text: string): string {
   return parseMarkdownLite(text)
     .map((line) => (line.kind === 'blank' ? '' : line.marker + inlineToPlain(line.inline, 'keep')))
+    .join('\n');
+}
+
+/**
+ * 复制到剪贴板用的纯文本：和 markdownToPlain 一样去符号，但 `[文字](链接)` 写成「文字（链接）」，网址不丢。
+ */
+export function markdownToCopy(text: string): string {
+  return parseMarkdownLite(text)
+    .map((line) => (line.kind === 'blank' ? '' : line.marker + inlineToPlain(line.inline, 'copy')))
     .join('\n');
 }
 

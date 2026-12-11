@@ -3,7 +3,7 @@ import { ROUTE_PATH } from './constants.ts';
 import { postAction } from './state.ts';
 import { safeHermesUrl, type HermesAlert } from './hermes-alerts.ts';
 import { stopAlertSpeech } from './voice.ts';
-import { MARKDOWN_LITE_CSS, renderMarkdownLite } from './markdown-lite.ts';
+import { MARKDOWN_LITE_CSS, markdownToCopy, renderMarkdownLite } from './markdown-lite.ts';
 
 /** 在途请求只活到 10 秒超时，切换待办或重挂面板不会重复确认。 */
 const pendingAcks = new Map<string, Promise<boolean>>();
@@ -51,6 +51,9 @@ export const HERMES_ALERT_CSS = [
   'display:flex;flex-direction:column;gap:calc(var(--f)*0.2);line-height:1.45}',
   '.dsh-pet-hermes-title{font-weight:400;font-size:calc(var(--f)*0.88);color:#24305e}',
   '.dsh-pet-hermes-msg{font-family:"Microsoft YaHei UI","Microsoft YaHei","PingFang SC","Segoe UI",sans-serif;font-size:calc(var(--f)*0.7);color:#2c3f86;white-space:pre-wrap;overflow-wrap:anywhere;max-height:calc(var(--f)*9);overflow-y:auto}',
+  // 用户 2026-12-11：标题和正文要能拖选复制；宿主页面整体是 user-select:none，这里单独放开。
+  '.dsh-pet-hermes-title,.dsh-pet-hermes-msg{-webkit-user-select:text;user-select:text;cursor:text}',
+  '.dsh-pet-hermes-title::selection,.dsh-pet-hermes-msg ::selection,.dsh-pet-hermes-msg::selection{background:#c9d4f5;color:#1b2756}',
   '.dsh-pet-hermes-status{font-size:calc(var(--f)*0.62);color:#b5523b}',
   // 状态行是 aria-live 区，不能 display:none；空的时候只抵消 flex 间距。
   '.dsh-pet-hermes-status:empty{margin-top:calc(var(--f)*-0.2)}',
@@ -83,8 +86,29 @@ export interface HermesAlertView {
   readonly count: number;
 }
 
+/** 网页端默认的复制：异步剪贴板接口，失败（无焦点、无权限）返回 false。 */
+async function copyWithNavigator(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 复制按钮写进剪贴板的内容：标题一行 + 去掉 Markdown 符号的正文（链接保留网址）。 */
+export function hermesCopyText(alert: Pick<HermesAlert, 'title' | 'message'>, count = 1): string {
+  const body = markdownToCopy(alert.message);
+  return body ? `${hermesTitle(alert.title, count)}\n${body}` : hermesTitle(alert.title, count);
+}
+
 /** 建立可更新的提醒内容，卸载后迟到的响应不写 DOM。 */
-export function createHermesAlertPanel(options: { open: (url: string) => void; baseUrl?: string }) {
+export function createHermesAlertPanel(options: {
+  open: (url: string) => void;
+  baseUrl?: string;
+  /** 写剪贴板；桌面端交给主进程（不依赖窗口焦点），省略时用 navigator.clipboard。 */
+  copy?: (text: string) => boolean | Promise<boolean>;
+}) {
   injectHermesAlertCss();
   const el = document.createElement('section');
   el.className = 'dsh-pet-hermes';
@@ -105,9 +129,13 @@ export function createHermesAlertPanel(options: { open: (url: string) => void; b
   ack.type = 'button';
   ack.className = 'dsh-pet-hermes-btn';
   ack.textContent = '知道了';
+  const copy = document.createElement('button');
+  copy.type = 'button';
+  copy.className = 'dsh-pet-hermes-btn';
+  copy.textContent = '复制';
   const actions = document.createElement('div');
   actions.className = 'dsh-pet-hermes-actions';
-  actions.append(open, ack);
+  actions.append(open, ack, copy);
   el.append(title, message, status, actions);
   let view: HermesAlertView | null = null;
   let pending = false;
@@ -115,6 +143,7 @@ export function createHermesAlertPanel(options: { open: (url: string) => void; b
   let error = '';
   let disposed = false;
   let renderedMessage: string | null = null;
+  let copiedTimer: ReturnType<typeof setTimeout> | null = null;
   // 正文里的链接与「查看对话」走同一条打开路径（桌面端主进程再校验协议后交系统浏览器）。
   const openLink = (href: string): void => {
     try {
@@ -158,6 +187,26 @@ export function createHermesAlertPanel(options: { open: (url: string) => void; b
     },
     { signal: controller.signal },
   );
+  copy.addEventListener(
+    'click',
+    () => {
+      if (!view) return;
+      const text = hermesCopyText(view.alert, view.count);
+      void Promise.resolve()
+        .then(() => (options.copy ?? copyWithNavigator)(text))
+        .catch(() => false)
+        .then((ok) => {
+          if (disposed) return;
+          copy.textContent = ok ? '已复制' : '复制失败';
+          if (copiedTimer) clearTimeout(copiedTimer);
+          copiedTimer = setTimeout(() => {
+            copiedTimer = null;
+            if (!disposed) copy.textContent = '复制';
+          }, 1500);
+        });
+    },
+    { signal: controller.signal },
+  );
   ack.addEventListener(
     'click',
     () => {
@@ -187,6 +236,7 @@ export function createHermesAlertPanel(options: { open: (url: string) => void; b
     },
     dispose(): void {
       disposed = true;
+      if (copiedTimer) clearTimeout(copiedTimer);
       controller.abort();
       el.remove();
     },

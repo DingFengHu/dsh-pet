@@ -104,6 +104,7 @@ Object.assign(PetSprite.prototype, {
         this.hermesPanel = S.createHermesAlertPanel({
           baseUrl: BASE,
           open: (url) => window.petBridge.openHermesConversation(url),
+          copy: (text) => window.petBridge.copyText(text),
         });
         this.hermesPanel.el.addEventListener('pointerdown', () => window.petBridge.requestKeyboardFocus());
         this.bubble.appendChild(this.hermesPanel.el);

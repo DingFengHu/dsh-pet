@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { HERMES_ALERT_CSS, hermesTitle } from './hermes-alert-panel.ts';
+import { HERMES_ALERT_CSS, hermesCopyText, hermesTitle } from './hermes-alert-panel.ts';
 
 test('标题统一以「老大，」开头，已带来源时不重复 Hermes 前缀', () => {
   assert.equal(hermesTitle('Hermes 需要你确认'), '老大，Hermes 需要你确认');
@@ -41,4 +41,16 @@ test('点「知道了」先停掉这一条的朗读；桌面朗读带上提醒 i
   assert.match(panel, /const id = view\.alert\.id;[\s\S]{0,120}stopAlertSpeech\(id\);[\s\S]{0,40}pending = true;/);
   const bubble = readFileSync(new URL('../../runtime/electron-helper/sprite/bubble.js', import.meta.url), 'utf8');
   assert.match(bubble, /S\.speakAlert\([^;]*alert\.id\)/);
+});
+
+test('标题与正文可拖选复制，复制按钮写入标题加纯文本正文', () => {
+  assert.match(HERMES_ALERT_CSS, /\.dsh-pet-hermes-title,\.dsh-pet-hermes-msg\{[^}]*user-select:text/);
+  assert.equal(
+    hermesCopyText({ title: '虎妞', message: '**到货**了\n[单号](https://t.example.com/1)' }),
+    '虎妞说：\n到货了\n单号（https://t.example.com/1）',
+  );
+  const panel = readFileSync(new URL('./hermes-alert-panel.ts', import.meta.url), 'utf8');
+  assert.match(panel, /actions\.append\(open, ack, copy\)/);
+  const bubble = readFileSync(new URL('../../runtime/electron-helper/sprite/bubble.js', import.meta.url), 'utf8');
+  assert.match(bubble, /copy: \(text\) => window\.petBridge\.copyText\(text\)/);
 });
