@@ -54,17 +54,15 @@ export const HERMES_ALERT_CSS = [
   // 用户 2026-12-11：标题和正文要能拖选复制；宿主页面整体是 user-select:none，这里单独放开。
   '.dsh-pet-hermes-title,.dsh-pet-hermes-msg{-webkit-user-select:text;user-select:text;cursor:text}',
   '.dsh-pet-hermes-title::selection,.dsh-pet-hermes-msg ::selection,.dsh-pet-hermes-msg::selection{background:#c9d4f5;color:#1b2756}',
-  // 复制做成右上角的小图标（用户 2026-12-11：按钮太大挡操作）。平时半透明，悬停才显眼；标题右侧让出位置。
-  '.dsh-pet-hermes{position:relative}',
-  '.dsh-pet-hermes-title{padding-right:calc(var(--f)*1.1)}',
-  '.dsh-pet-hermes-copy{position:absolute;top:0;right:0;display:flex;align-items:center;justify-content:center;',
-  'width:calc(var(--f)*0.95);height:calc(var(--f)*0.95);padding:0;border:none;border-radius:calc(var(--f)*0.25);',
-  'background:transparent;color:#8a94bd;opacity:.55;cursor:pointer;transition:opacity .15s ease,background .15s ease}',
+  // 复制是按钮行最右端的小圆图标（用户 2026-12-11：文字按钮太大挡操作；「查看对话」「知道了」保持原样不动）。
+  '.dsh-pet-hermes-copy{margin-left:auto;align-self:center;display:flex;align-items:center;justify-content:center;flex:none;',
+  'width:calc(var(--f)*1.15);height:calc(var(--f)*1.15);padding:0;border:none;border-radius:999px;',
+  'background:transparent;color:#8a94bd;opacity:.6;cursor:pointer;transition:opacity .15s ease,background .15s ease}',
   '.dsh-pet-hermes-copy:hover{opacity:1;background:#e9ecf7;color:#2c3f86}',
   '.dsh-pet-hermes-copy.is-done{opacity:1;color:#2f8a4e}',
   '.dsh-pet-hermes-copy.is-failed{opacity:1;color:#b5523b}',
   '.dsh-pet-hermes-copy:focus-visible{outline:calc(var(--f)*0.08) solid #6d86d8;outline-offset:0}',
-  '.dsh-pet-hermes-copy svg{width:62%;height:62%;display:block}',
+  '.dsh-pet-hermes-copy svg{width:58%;height:58%;display:block}',
   '.dsh-pet-hermes-status{font-size:calc(var(--f)*0.62);color:#b5523b}',
   // 状态行是 aria-live 区，不能 display:none；空的时候只抵消 flex 间距。
   '.dsh-pet-hermes-status:empty{margin-top:calc(var(--f)*-0.2)}',
@@ -176,8 +174,8 @@ export function createHermesAlertPanel(options: {
   paintCopyIcon(copy, 'copy');
   const actions = document.createElement('div');
   actions.className = 'dsh-pet-hermes-actions';
-  actions.append(open, ack);
-  el.append(copy, title, message, status, actions);
+  actions.append(open, ack, copy);
+  el.append(title, message, status, actions);
   let view: HermesAlertView | null = null;
   let pending = false;
   let acknowledgedId: string | null = null;
