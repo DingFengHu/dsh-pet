@@ -64,3 +64,20 @@
 - 快捷键：`runtime/electron-helper/sprite/input.js`（Shift+点击不播点击动画、不计分；同时按 Ctrl 时按「呼出 DSH」处理）
 
 只在独立应用（`D:\App\dsh-pet`）形态完整可用；DSH 插件形态下面板能打开，但数据路由的令牌注入只在独立应用里生效。
+
+# 报警收件箱面板（2026-12-13 起）
+
+**右键大肥鱼 →「报警收件箱」** 弹出报警面板，样式和窗口与用量小票同一套（贴鱼身、尾巴指向鱼脸，再点一次、按 `Esc` 或点到别处就收起）。
+
+- 数据：SRE 报警收件箱 `D:\App\task-autofix\sre-wake\` 的 `board.json`。它由巡检计划任务 `Hermes cron failure watch`（`hermes_watch.py`）每分钟重写，汇总 inbox / processing / done 里最新 80 条报警和 Claude 处理会话的结论。契约见那个目录的 `README.md`「看板」一节。目录可在用户根 `~/.dsh/dsh-pet/sre-alerts.jsonc` 里用 `{"dir": "..."}` 覆盖。
+- 每行一条报警：状态标签、标题、报警时间（纽约），下面是一两行处理结论。状态：
+  - **排队中**：还在 inbox，没被领取
+  - **处理中**：Claude SRE 会话在跑
+  - **待审计**：会话说已处理，你还没看过
+  - **需要你**：会话判断要你决定或操作
+  - **未处理完**：会话没处理完（超时、启动失败等）
+  - **已解决**：你点过「标为已审计」
+  - **旧记录**：2026-12-13 以前由 Orca 处理的，没有会话记录
+- 顶部「待处理」只看排队、处理中和等你看的；「全部」看最新 80 条。副标题显示「等你看 N · 处理中 M」；看板超过 5 分钟没更新会标红「巡检已停」。
+- 点一行展开报警原文，有两个按钮：「复制接着看的命令」（`cd /d … && claude --resume <uuid>`）和「标为已审计」/「取消审计」。审计标记写在收件箱目录的 `reviewed.json`，不动报警文件，也不影响处理会话。
+- 代码：服务 `dsh-pet/src/host/sre-alerts.ts`，路由 `src/host/routes/sre-alerts.ts`，页面 `runtime/electron-helper/alerts.html`（窗口复用 `main/usage-window.js`），菜单 `runtime/electron-helper/sprite/menu.js`。

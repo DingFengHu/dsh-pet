@@ -53,8 +53,26 @@ function placePanel(body, area, size, zoom = 1) {
  * @param deps.helperDir - runtime/electron-helper 目录。
  * @param deps.apiUrl - 用量数据地址（`<origin>/dsh-pet-7340/usage`）。
  * @param deps.zoom - 页面缩放（与宠物窗口同源：应用强制设备缩放为 1，高 DPI 屏靠 zoomFactor 放大）。
+ * @param deps.page - 同目录的面板页（默认 usage.html）。报警收件箱面板 alerts.html 复用同一套窗口：
+ *   页面一样经 document.title「<tag>:<高度>」上报高度，一样实现 __usagePlace / __usageShown / __usageHidden。
+ * @param deps.tag - 高度上报的标题前缀（默认 usage）。
+ * @param deps.width - 窗口宽（CSS px，默认 312）。
+ * @param deps.windowTitle - 窗口标题。
+ * @param deps.name - 日志里的面板名。
  */
-function createUsageWindow({ BrowserWindow, screen, helperDir, apiUrl, zoom = () => 1 }) {
+function createUsageWindow({
+  BrowserWindow,
+  screen,
+  helperDir,
+  apiUrl,
+  zoom = () => 1,
+  page = 'usage.html',
+  tag = 'usage',
+  width = PANEL_W,
+  windowTitle = 'AI 用量',
+  name = 'usage panel',
+}) {
+  const titleRe = new RegExp('^' + tag + ':(\\d{2,4})$');
   /** @type {import('electron').BrowserWindow | null} */
   let win = null;
   /** 刚刚因失焦收起的时刻：同一次 Shift+点击先触发失焦再触发 toggle，别把它又打开。 */
@@ -93,7 +111,7 @@ function createUsageWindow({ BrowserWindow, screen, helperDir, apiUrl, zoom = ()
       fullscreenable: false,
       maximizable: false,
       minimizable: false,
-      title: 'AI 用量',
+      title: windowTitle,
       icon: path.join(helperDir, '..', '..', 'assets', 'logo.png'),
       webPreferences: {
         contextIsolation: true,
@@ -110,7 +128,7 @@ function createUsageWindow({ BrowserWindow, screen, helperDir, apiUrl, zoom = ()
     });
     // 小票高度上报：title 形如 usage:<CSS 高度>，拦下来收紧窗口，不让它真的改标题
     win.on('page-title-updated', (event, title) => {
-      const m = /^usage:(\d{2,4})$/.exec(String(title));
+      const m = titleRe.exec(String(title));
       if (!m) return;
       event.preventDefault();
       contentH = Math.max(160, Math.min(2000, Number(m[1])));
@@ -135,8 +153,8 @@ function createUsageWindow({ BrowserWindow, screen, helperDir, apiUrl, zoom = ()
     win.on('closed', () => {
       win = null;
     });
-    win.loadFile(path.join(helperDir, 'usage.html'), { query: { api: apiUrl } }).catch((error) => {
-      console.error('[dsh-pet-desktop-helper] usage panel load failed:', error && error.message);
+    win.loadFile(path.join(helperDir, page), { query: { api: apiUrl } }).catch((error) => {
+      console.error(`[dsh-pet-desktop-helper] ${name} load failed:`, error && error.message);
     });
     return win;
   }
@@ -171,7 +189,7 @@ function createUsageWindow({ BrowserWindow, screen, helperDir, apiUrl, zoom = ()
     if (!win || win.isDestroyed() || !win.isVisible()) return;
     win.webContents.executeJavaScript('window.__usageHidden && window.__usageHidden()').catch(() => undefined);
     win.hide();
-    console.log('[dsh-pet-desktop-helper] usage panel hidden');
+    console.log(`[dsh-pet-desktop-helper] ${name} hidden`);
   }
 
   /**
@@ -188,12 +206,12 @@ function createUsageWindow({ BrowserWindow, screen, helperDir, apiUrl, zoom = ()
     }).workArea;
     const z = currentZoom();
     // 宽度随缩放变了（换屏 / 改 DPI）就重建：透明窗口首帧前不能改尺寸
-    if (win && !win.isDestroyed() && win.getBounds().width !== Math.round(PANEL_W * z)) {
+    if (win && !win.isDestroyed() && win.getBounds().width !== Math.round(width * z)) {
       win.destroy();
       win = null;
     }
     const existing = !!(win && !win.isDestroyed());
-    placed = placePanel(anchor, area, { width: Math.round(PANEL_W * z), height: Math.round(contentH * z) }, z);
+    placed = placePanel(anchor, area, { width: Math.round(width * z), height: Math.round(contentH * z) }, z);
     const w = ensure(placed);
     w.webContents.setZoomFactor(z);
     if (existing) w.setBounds({ x: placed.x, y: placed.y, width: placed.width, height: placed.height });
@@ -202,7 +220,7 @@ function createUsageWindow({ BrowserWindow, screen, helperDir, apiUrl, zoom = ()
     w.focus();
     w.webContents.focus();
     console.log(
-      `[dsh-pet-desktop-helper] usage panel shown ${placed.width}x${placed.height}@${placed.x},${placed.y} side=${placed.side} zoom=${z}`,
+      `[dsh-pet-desktop-helper] ${name} shown ${placed.width}x${placed.height}@${placed.x},${placed.y} side=${placed.side} zoom=${z}`,
     );
     // 页面据此立即刷新一次（隐藏期间不轮询）
     w.webContents.executeJavaScript('window.__usageShown && window.__usageShown()').catch(() => undefined);

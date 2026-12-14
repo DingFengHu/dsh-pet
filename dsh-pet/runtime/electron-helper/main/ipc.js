@@ -18,6 +18,7 @@ const { safeHermesUrl } = require('../hermes-url.js');
  * @param deps.openTarget - 菜单首项的去向：desktop 唤起桌面应用；其余形态交给默认浏览器打开已鉴权地址。
  * @param deps.petRoute - 宠物路由前缀。
  * @param deps.usageWindow - AI 用量面板（可选）。
+ * @param deps.alertsWindow - 报警收件箱面板（可选）。
  */
 /**
  * 鱼身命中区：窗口内 CSS 矩形 → 屏幕物理像素矩形（应用强制设备缩放 1，页面缩放即 CSS→物理倍数）。
@@ -37,7 +38,7 @@ function bodyOnScreen(win, body) {
   return { x: c.x + r.x * z, y: c.y + r.y * z, width: r.width * z, height: r.height * z };
 }
 
-function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute, usageWindow }) {
+function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute, usageWindow, alertsWindow }) {
   // 宠物窗口跟随：renderer 逐帧上报窗口内容区位置/尺寸
   ipcMain.on('pet:set-bounds', (event, bounds) => {
     const win = BrowserWindow.fromWebContents(event.sender);
@@ -242,6 +243,13 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute, usageWi
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!usageWindow || !win || win.isDestroyed() || ![...petWindows.state.windows.values()].includes(win)) return;
     usageWindow.toggle(bodyOnScreen(win, body));
+  });
+
+  // 右键菜单「报警收件箱」：开关报警面板。只认宠物窗口发来的请求。
+  ipcMain.on('pet:toggle-alerts', (event, body) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!alertsWindow || !win || win.isDestroyed() || ![...petWindows.state.windows.values()].includes(win)) return;
+    alertsWindow.toggle(bodyOnScreen(win, body));
   });
 
   // 只叫窗口、不改去向：被别的窗口挡住时把主窗口提到前台。
