@@ -345,7 +345,7 @@
         const d = typeof v === 'number' ? new Date(v * 1000) : new Date(v);
         return Number.isNaN(d.getTime()) ? '' : fmt.format(d);
       };
-      /** 待处理 = 排队、处理中，以及等老大看的（待审计 / 需要你 / 未修好）。 */
+      /** 待处理 = 排队、处理中，以及等老大看的（待审计 / 需要你 / 未处理完）。 */
       const TODO = new Set(['queued', 'running', 'review', 'needs-you', 'unfixed']);
 
       let snap = null;
@@ -354,6 +354,8 @@
       let visible = true;
       let timer = 0;
       let inflight = false;
+      /** 进行中的读取结束后再补读一次（标完审计时正赶上轮询）。 */
+      let again = false;
       let lastH = 0;
 
       function report() {
@@ -385,8 +387,9 @@
         btn.disabled = true;
         try {
           const res = await fetch(API + '/review', {
+            // 不设 content-type：text/plain 是简单请求，不触发 CORS 预检（预检不带令牌会被 403）。
+            // 路由直接 JSON.parse 请求体，不看类型。
             method: 'POST',
-            headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ file: item.file, reviewed: !item.reviewed }),
             signal: AbortSignal.timeout(10000),
           });
@@ -495,7 +498,11 @@
       }
 
       async function load() {
-        if (inflight || !API) return;
+        if (!API) return;
+        if (inflight) {
+          again = true;
+          return;
+        }
         inflight = true;
         clearTimeout(timer);
         $('refresh').classList.add('spin');
@@ -508,6 +515,11 @@
           snap = null;
         } finally {
           inflight = false;
+          if (again) {
+            again = false;
+            setTimeout(load, 0);
+            return;
+          }
           $('refresh').classList.remove('spin');
           render();
           if (visible) timer = setTimeout(load, 20000);

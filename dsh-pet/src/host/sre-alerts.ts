@@ -4,6 +4,7 @@
  * 看板 `board.json` 由收件箱的巡检脚本（`D:\App\task-autofix\hermes_watch.py`）每分钟原子重写，
  * 这里只读不改；审计标记写在同目录 `reviewed.json`（`{"<报警文件名>": <标记时 epoch 毫秒>}`），
  * 巡检脚本不读也不改它。契约见收件箱目录的 README.md「看板」一节。
+ * 审计标记的读改写只在本进程内串行：只支持一个写者（独立应用）；DSH 插件形态与独立应用同时开面板标记可能互相覆盖。
  * 目录可用用户根下 `sre-alerts.jsonc` 的 `dir` 覆盖。不启动、不重试、不改任何报警或处理会话。
  * @module dsh-pet/host/sre-alerts
  */
@@ -54,7 +55,7 @@ const LABELS: Record<AlertStatusCode, string> = {
   running: '处理中',
   review: '待审计',
   'needs-you': '需要你',
-  unfixed: '未修好',
+  unfixed: '未处理完',
   resolved: '已解决',
   legacy: '旧记录',
 };
@@ -86,7 +87,7 @@ export interface SreAlertsSnapshot {
   readonly updatedAt: number | null;
   /** 看板超过 5 分钟没更新：巡检可能停了。 */
   readonly stale: boolean;
-  /** 等老大看的条数（待审计 + 需要你 + 未修好）。 */
+  /** 等老大看的条数（待审计 + 需要你 + 未处理完）。 */
   readonly attention: number;
   /** 排队中 + 处理中。 */
   readonly active: number;
@@ -137,13 +138,22 @@ export function createSreAlerts(options: { userRoot: string; dir?: string; now?:
     return DEFAULT_SRE_WAKE_DIR;
   }
 
+  /** 读审计标记，展示用：读不出来当作没标过，面板照常显示。 */
   async function readReviewed(dir: string): Promise<Record<string, number>> {
     try {
-      const parsed = reviewedSchema.safeParse(await readJson(join(dir, REVIEWED_FILE)));
-      return parsed.success ? parsed.data : {};
+      return await readReviewedStrict(dir);
     } catch {
       return {};
     }
+  }
+
+  /**
+   * 读审计标记，写之前用：只有文件不存在才算空表；读失败（被占用、内容坏了）一律抛出、不写，
+   * 否则一次瞬时读失败就会把之前所有标记覆盖掉。
+   */
+  async function readReviewedStrict(dir: string): Promise<Record<string, number>> {
+    const raw = await readJson(join(dir, REVIEWED_FILE));
+    return raw === undefined ? {} : reviewedSchema.parse(raw);
   }
 
   async function readBoard(dir: string): Promise<{ updated: number; items: BoardItem[] }> {
@@ -198,7 +208,7 @@ export function createSreAlerts(options: { userRoot: string; dir?: string; now?:
         const dir = await wakeDir();
         const board = await readBoard(dir);
         if (!board.items.some((i) => i.file === file)) return false;
-        const marks = await readReviewed(dir);
+        const marks = await readReviewedStrict(dir);
         if (reviewed) marks[file] = now();
         else delete marks[file];
         const kept = Object.fromEntries(

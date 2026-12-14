@@ -128,6 +128,19 @@ test('审计标记：标上、取消、并发不丢、不在看板里的拒绝',
   }
 });
 
+test('审计标记文件读坏时不写，已有内容原样保留', async () => {
+  const dir = setup([item('c.json', 'finished', '已处理')]);
+  try {
+    writeFileSync(join(dir, 'reviewed.json'), '{坏的', 'utf8');
+    const svc = createSreAlerts({ userRoot: dir, dir, now: NOW });
+    await assert.rejects(svc.review('c.json', true));
+    assert.equal(readFileSync(join(dir, 'reviewed.json'), 'utf8'), '{坏的');
+    assert.equal((await svc.snapshot()).items[0]?.status.code, 'review', '展示时读不出来当作没标过');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('路由：GET 快照，POST 只收 {file, reviewed}', async () => {
   const dir = setup([item('c.json', 'finished', '已处理')]);
   try {
