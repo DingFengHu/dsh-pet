@@ -94,6 +94,8 @@ tags:
     description: 语音合成——参数校验、排队与缓存都在宿主，成功时直接返回 mp3 文件
   - name: Usage
     description: AI 用量面板（Shift+点击大肥鱼）的数据快照——只读、凭据只在宿主内存里
+  - name: Alerts
+    description: 报警收件箱面板（右键大肥鱼 →「报警收件箱」）——只读 SRE 收件箱看板，唯一的写是本机审计标记
 
 paths:
   /dsh-pet-7340/state:
@@ -2051,6 +2053,64 @@ paths:
           $ref: "#/components/responses/MethodNotAllowed"
         "500":
           description: 用量服务内部错误。
+
+  /dsh-pet-7340/sre-alerts:
+    get:
+      tags: [Alerts]
+      operationId: getSreAlerts
+      summary: 报警收件箱快照
+      description: |
+        读 SRE 收件箱目录（默认 `D:\App\task-autofix\sre-wake`，可用用户根 `sre-alerts.jsonc` 的 `dir` 覆盖）里的
+        `board.json`（巡检脚本每分钟原子重写）和 `reviewed.json`（审计标记），合成每条报警的状态标签：
+        排队中 / 处理中 / 待审计 / 需要你 / 未修好 / 已解决 / 旧记录。会话说「已处理」只算待审计，标过审计才算已解决。
+        看板缺失或读坏时 `available: false` 并给出 `message`；超过 5 分钟没更新时 `stale: true`。
+      responses:
+        "200":
+          description: |
+            成功为快照 `{ available, message?, updatedAt, stale, attention, active, items }`；
+            宿主未启用时为 `{ ok: false, reason: "unsupported", message }`。
+          content:
+            application/json:
+              schema:
+                type: object
+        "405":
+          description: 方法不是 GET。
+  /dsh-pet-7340/sre-alerts/review:
+    post:
+      tags: [Alerts]
+      operationId: reviewSreAlert
+      summary: 标记或取消报警审计
+      description: |
+        请求体只能是 `{ "file": "<报警文件名>", "reviewed": true|false }`。只改收件箱目录里的 `reviewed.json`，
+        不动报警文件和处理会话。需要令牌（只有面板页拿得到）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [file, reviewed]
+              additionalProperties: false
+              properties:
+                file:
+                  type: string
+                  pattern: "^[A-Za-z0-9_.-]{1,200}\\.json$"
+                reviewed:
+                  type: boolean
+      responses:
+        "200":
+          description: |
+            成功为 `{ ok: true }`；请求不合法或报警不在看板里为 `{ ok: false, reason: "bad-request", message }`。
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: 请求体不是合法 JSON。
+        "405":
+          description: 方法不是 POST。
+        "413":
+          description: 请求体超过 512 字节。
 
   /dsh-pet-7340/voice/voices:
     get:

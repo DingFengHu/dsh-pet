@@ -27,6 +27,8 @@ Object.assign(PetSprite.prototype, {
       },
       // 「待办事项」是待办面板的唯一入口（单击宠物不再弹面板）。
       { label: '待办事项', action: 'todo', hint: S.TODO_HOTKEY_HINT },
+      // 「报警收件箱」：SRE 收件箱里的报警和 Claude 处理结论，每条带状态标签（见 alerts.html）。
+      { label: '报警收件箱', action: 'alerts' },
       // 朗读开关：与设置页「语音播报」同一个配置键，推送气泡与待办朗读都受它控制。
       { label: S.isVoiceEnabled() ? '朗读：开（点击关闭）' : '朗读：关（点击开启）', action: 'voice-toggle' },
     ];
@@ -88,6 +90,14 @@ Object.assign(PetSprite.prototype, {
     }
     if (leaf.action === 'todo') {
       this.toggleTodo(); // 打开待办面板（右键菜单入口）
+      return;
+    }
+    if (leaf.action === 'alerts') {
+      if (window.petBridge && typeof window.petBridge.toggleAlertsPanel === 'function') {
+        // 与用量面板一样贴着鱼身弹出
+        const r = this.hit.getBoundingClientRect();
+        window.petBridge.toggleAlertsPanel({ x: r.left, y: r.top, width: r.width, height: r.height });
+      }
       return;
     }
     if (leaf.action === 'voice-toggle') {

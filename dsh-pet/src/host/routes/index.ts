@@ -19,6 +19,7 @@ import { handleSessionRoutes } from './session.ts';
 import { handleStateRoutes } from './state.ts';
 import { handleTodoRoutes } from './todos.ts';
 import { handleHermesRoutes } from './hermes.ts';
+import { handleSreAlertsRoutes } from './sre-alerts.ts';
 import { handleUsageRoutes } from './usage.ts';
 import { handleVoiceRoutes } from './voice.ts';
 import type { PetRouteDeps, RouteHandler } from './types.ts';
@@ -36,6 +37,7 @@ const HANDLERS: readonly RouteHandler[] = [
   handleTodoRoutes,
   handleHermesRoutes,
   handleUsageRoutes,
+  handleSreAlertsRoutes,
   handleVoiceRoutes,
   handleAvatarRoutes,
   handleAssetsRoutes,

@@ -1,0 +1,543 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src file:; connect-src http://127.0.0.1:* http://localhost:*; img-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>报警收件箱</title>
+    <!--
+      报警收件箱面板：右键大肥鱼 →「报警收件箱」弹出（窗口复用 main/usage-window.js，页面换成本文件）。
+      数据来自本机插件路由 /sre-alerts（地址经 ?api= 传入），审计标记 POST /sre-alerts/review。
+      外部文本一律 textContent 写入，不拼 HTML。高度经 document.title「alerts:<高度>」上报，
+      尾巴朝向由主进程经 window.__usagePlace(side, y) 设置（与用量面板同一套钩子）。
+    -->
+    <style>
+      @font-face {
+        font-family: 'Ruantang';
+        src: url('../../assets/fonts/上首软糖体.ttf') format('truetype');
+        font-display: block;
+      }
+      :root {
+        --navy: #24305e;
+        --navy2: #2c3f86;
+        --ink: #5b6488;
+        --mute: #9aa3c2;
+        --cream: #fffaf2;
+        --line: #ece4d6;
+        --tail-y: 70px;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        background: transparent;
+        overflow: hidden;
+        user-select: none;
+        font-family: 'Ruantang', 'Microsoft YaHei UI', sans-serif;
+        color: var(--navy);
+        -webkit-font-smoothing: antialiased;
+      }
+      .wrap {
+        position: relative;
+        margin: 8px 14px 18px;
+        filter: drop-shadow(0 4px 8px rgba(20, 28, 60, 0.3));
+        animation: pop 0.16s ease-out;
+      }
+      @keyframes pop {
+        from {
+          opacity: 0;
+          transform: translateY(4px) scale(0.98);
+        }
+      }
+      .tail {
+        position: absolute;
+        top: var(--tail-y);
+        width: 0;
+        height: 0;
+        border: 9px solid transparent;
+      }
+      .side-left .tail {
+        left: -15px;
+        border-right: 9px solid var(--cream);
+        border-left-width: 6px;
+      }
+      .side-right .tail {
+        right: -15px;
+        border-left: 9px solid var(--cream);
+        border-right-width: 6px;
+      }
+      .card {
+        background: var(--cream);
+        padding: 12px 12px 10px;
+        border-radius: 10px;
+        box-shadow: 0 0 0 1px rgba(36, 48, 94, 0.08);
+      }
+      .top {
+        position: relative;
+        text-align: center;
+        -webkit-app-region: drag;
+        padding: 0 26px;
+      }
+      .logo {
+        font-size: 18px;
+        line-height: 1.2;
+      }
+      .sub {
+        font-size: 11px;
+        color: var(--mute);
+        margin-top: 3px;
+      }
+      .sub.warn {
+        color: #c4513f;
+      }
+      .btn {
+        -webkit-app-region: no-drag;
+        position: absolute;
+        top: -3px;
+        width: 22px;
+        height: 22px;
+        border: 0;
+        border-radius: 50%;
+        background: transparent;
+        color: var(--mute);
+        font:
+          15px/22px 'Ruantang',
+          sans-serif;
+        cursor: pointer;
+        padding: 0;
+      }
+      .btn:hover {
+        background: #eef1fa;
+        color: var(--navy2);
+      }
+      .btn.refresh {
+        left: 0;
+      }
+      .btn.close {
+        right: 0;
+      }
+      .btn.spin {
+        animation: spin 0.9s linear infinite;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      .filters {
+        display: flex;
+        gap: 6px;
+        justify-content: center;
+        margin: 9px 0 8px;
+      }
+      .chip {
+        border: 1px solid var(--line);
+        background: #fff;
+        color: var(--ink);
+        border-radius: 999px;
+        padding: 2px 10px;
+        font: inherit;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      .chip.on {
+        background: var(--navy2);
+        border-color: var(--navy2);
+        color: #fff;
+      }
+      .list {
+        max-height: 470px;
+        overflow-y: auto;
+        margin: 0 -4px;
+        padding: 0 4px;
+      }
+      .list::-webkit-scrollbar {
+        width: 6px;
+      }
+      .list::-webkit-scrollbar-thumb {
+        background: #d9d2c4;
+        border-radius: 3px;
+      }
+      .row {
+        border-top: 1px dashed var(--line);
+        padding: 7px 2px 7px;
+        cursor: pointer;
+      }
+      .row:first-child {
+        border-top: 0;
+      }
+      .row:hover {
+        background: rgba(90, 127, 214, 0.05);
+      }
+      .head {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .tag {
+        flex: none;
+        font-size: 11px;
+        line-height: 17px;
+        padding: 0 6px;
+        border-radius: 4px;
+        color: #fff;
+      }
+      .tag.queued {
+        background: #c98a1e;
+      }
+      .tag.running {
+        background: #5a7fd6;
+        animation: breathe 1.6s ease-in-out infinite;
+      }
+      @keyframes breathe {
+        50% {
+          opacity: 0.55;
+        }
+      }
+      .tag.review {
+        background: #8a63c9;
+      }
+      .tag.needs-you {
+        background: #d9604f;
+      }
+      .tag.unfixed {
+        background: #a8402f;
+      }
+      .tag.resolved {
+        background: #3f9a6b;
+      }
+      .tag.legacy {
+        background: #b5bacb;
+      }
+      .title {
+        flex: 1;
+        min-width: 0;
+        font-size: 13px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .time {
+        flex: none;
+        font-size: 11px;
+        color: var(--mute);
+      }
+      .summary {
+        font-size: 12px;
+        color: var(--ink);
+        margin-top: 3px;
+        line-height: 1.45;
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+      }
+      .row.open .summary {
+        display: block;
+        -webkit-line-clamp: unset;
+      }
+      .detail {
+        display: none;
+        margin-top: 6px;
+        cursor: auto;
+      }
+      .row.open .detail {
+        display: block;
+      }
+      .meta {
+        font-size: 11px;
+        color: var(--mute);
+        line-height: 1.5;
+        word-break: break-all;
+      }
+      .body {
+        font-family: 'Microsoft YaHei UI', sans-serif;
+        font-size: 11.5px;
+        color: var(--ink);
+        background: #fff;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 6px 8px;
+        margin-top: 5px;
+        max-height: 180px;
+        overflow-y: auto;
+        white-space: pre-wrap;
+        word-break: break-word;
+        user-select: text;
+      }
+      .actions {
+        display: flex;
+        gap: 6px;
+        margin-top: 6px;
+      }
+      .act {
+        border: 0;
+        border-radius: 6px;
+        padding: 3px 10px;
+        font: inherit;
+        font-size: 12px;
+        cursor: pointer;
+        background: #eef1fa;
+        color: var(--navy2);
+      }
+      .act:hover {
+        background: #dfe5f7;
+      }
+      .act.primary {
+        background: #3f9a6b;
+        color: #fff;
+      }
+      .act.primary:hover {
+        background: #357f59;
+      }
+      .act:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      .empty {
+        text-align: center;
+        font-size: 12px;
+        color: var(--mute);
+        padding: 18px 0 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap side-left" id="wrap">
+      <div class="tail"></div>
+      <div class="card">
+        <div class="top">
+          <button class="btn refresh" id="refresh" title="刷新">↻</button>
+          <div class="logo">报警收件箱</div>
+          <div class="sub" id="sub">正在读取…</div>
+          <button class="btn close" id="close" title="收起">×</button>
+        </div>
+        <div class="filters">
+          <button class="chip" id="f-todo">待处理</button>
+          <button class="chip" id="f-all">全部</button>
+        </div>
+        <div class="list" id="list"></div>
+      </div>
+    </div>
+    <script>
+      'use strict';
+      const API = new URLSearchParams(location.search).get('api') || '';
+      const $ = (id) => document.getElementById(id);
+      const h = (tag, cls, text) => {
+        const el = document.createElement(tag);
+        if (cls) el.className = cls;
+        if (text !== undefined && text !== null) el.textContent = String(text);
+        return el;
+      };
+      const fmt = new Intl.DateTimeFormat('zh-CN', {
+        timeZone: 'America/New_York',
+        month: 'numeric',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      });
+      const fmtAt = (v) => {
+        const d = typeof v === 'number' ? new Date(v * 1000) : new Date(v);
+        return Number.isNaN(d.getTime()) ? '' : fmt.format(d);
+      };
+      /** 待处理 = 排队、处理中，以及等老大看的（待审计 / 需要你 / 未修好）。 */
+      const TODO = new Set(['queued', 'running', 'review', 'needs-you', 'unfixed']);
+
+      let snap = null;
+      let filter = null; // 'todo' | 'all'；首次按有没有待处理决定
+      const open = new Set();
+      let visible = true;
+      let timer = 0;
+      let inflight = false;
+      let lastH = 0;
+
+      function report() {
+        requestAnimationFrame(() => {
+          const need = Math.ceil($('wrap').getBoundingClientRect().bottom + 18);
+          if (need !== lastH) {
+            lastH = need;
+            document.title = 'alerts:' + need;
+          }
+        });
+      }
+
+      async function copy(text) {
+        try {
+          await navigator.clipboard.writeText(text);
+          return true;
+        } catch {
+          const ta = h('textarea');
+          ta.value = text;
+          document.body.appendChild(ta);
+          ta.select();
+          const ok = document.execCommand('copy');
+          ta.remove();
+          return ok;
+        }
+      }
+
+      async function review(item, btn) {
+        btn.disabled = true;
+        try {
+          const res = await fetch(API + '/review', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ file: item.file, reviewed: !item.reviewed }),
+            signal: AbortSignal.timeout(10000),
+          });
+          const body = await res.json().catch(() => null);
+          if (!res.ok || !body || body.ok !== true) throw new Error();
+          await load();
+        } catch {
+          btn.disabled = false;
+          btn.textContent = '没标上，再点一次';
+        }
+      }
+
+      function rowFor(item) {
+        const row = h('div', 'row' + (open.has(item.file) ? ' open' : ''));
+        const head = h('div', 'head');
+        head.append(
+          h('span', 'tag ' + item.status.code, item.status.label),
+          h('span', 'title', item.title),
+          h('span', 'time', fmtAt(item.at)),
+        );
+        row.append(head);
+        const sum =
+          item.summary ||
+          (item.status.code === 'queued'
+            ? '等待领取'
+            : item.status.code === 'running'
+              ? '处理会话在跑' + (item.started ? '，' + fmtAt(item.started) + ' 开始' : '')
+              : item.status.code === 'legacy'
+                ? '旧收件箱（Orca）处理的，没有处理记录'
+                : '');
+        if (sum) row.append(h('div', 'summary', sum));
+        const detail = h('div', 'detail');
+        const meta = [
+          item.source && '来源 ' + item.source,
+          item.finished && '结束 ' + fmtAt(item.finished),
+          item.reviewed && '已审计',
+        ].filter(Boolean);
+        if (meta.length) detail.append(h('div', 'meta', meta.join(' · ')));
+        if (item.body) detail.append(h('div', 'body', item.body));
+        const actions = h('div', 'actions');
+        if (item.resume) {
+          const b = h('button', 'act', '复制接着看的命令');
+          b.title = item.resume;
+          b.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            b.textContent = (await copy(item.resume)) ? '已复制 ✓' : '复制失败';
+            setTimeout(() => (b.textContent = '复制接着看的命令'), 1500);
+          });
+          actions.append(b);
+        }
+        if (item.phase === 'finished') {
+          const b = h('button', 'act' + (item.reviewed ? '' : ' primary'), item.reviewed ? '取消审计' : '标为已审计');
+          b.addEventListener('click', (e) => {
+            e.stopPropagation();
+            review(item, b);
+          });
+          actions.append(b);
+        }
+        if (actions.childElementCount) detail.append(actions);
+        detail.addEventListener('click', (e) => e.stopPropagation());
+        row.append(detail);
+        row.addEventListener('click', () => {
+          if (open.has(item.file)) open.delete(item.file);
+          else open.add(item.file);
+          row.classList.toggle('open');
+          report();
+        });
+        return row;
+      }
+
+      function render() {
+        const s = snap;
+        const sub = $('sub');
+        if (!s) {
+          sub.textContent = '本机服务暂不可用';
+          sub.className = 'sub warn';
+          $('list').replaceChildren();
+          report();
+          return;
+        }
+        if (!s.available) {
+          sub.textContent = s.message || '看板读不到';
+          sub.className = 'sub warn';
+          $('list').replaceChildren(h('div', 'empty', '没有数据'));
+          report();
+          return;
+        }
+        if (filter === null) filter = s.attention + s.active > 0 ? 'todo' : 'all';
+        $('f-todo').classList.toggle('on', filter === 'todo');
+        $('f-all').classList.toggle('on', filter === 'all');
+        $('f-todo').textContent = '待处理 ' + (s.attention + s.active);
+        const bits = [];
+        if (s.attention) bits.push('等你看 ' + s.attention);
+        if (s.active) bits.push('处理中 ' + s.active);
+        if (!bits.length) bits.push('都处理完了');
+        if (s.stale) bits.push('巡检已停 · 看板停在 ' + fmtAt(s.updatedAt / 1000));
+        sub.textContent = bits.join(' · ');
+        sub.className = 'sub' + (s.stale ? ' warn' : '');
+        const items = filter === 'todo' ? s.items.filter((i) => TODO.has(i.status.code)) : s.items;
+        $('list').replaceChildren(
+          ...(items.length
+            ? items.map(rowFor)
+            : [h('div', 'empty', filter === 'todo' ? '没有待处理的报警' : '还没有报警')]),
+        );
+        report();
+      }
+
+      async function load() {
+        if (inflight || !API) return;
+        inflight = true;
+        clearTimeout(timer);
+        $('refresh').classList.add('spin');
+        try {
+          const res = await fetch(API, { cache: 'no-store', signal: AbortSignal.timeout(10000) });
+          const body = await res.json();
+          if (!res.ok || body.ok === false) throw new Error(body.message || 'HTTP ' + res.status);
+          snap = body;
+        } catch {
+          snap = null;
+        } finally {
+          inflight = false;
+          $('refresh').classList.remove('spin');
+          render();
+          if (visible) timer = setTimeout(load, 20000);
+        }
+      }
+
+      window.__usageShown = () => {
+        visible = true;
+        load();
+      };
+      window.__usageHidden = () => {
+        visible = false;
+        clearTimeout(timer);
+      };
+      window.__usagePlace = (side, tailY) => {
+        $('wrap').className = 'wrap side-' + (side === 'right' ? 'right' : 'left');
+        $('wrap').style.setProperty('--tail-y', Math.max(14, Math.round(tailY - 8 - 9)) + 'px');
+      };
+      $('refresh').addEventListener('click', load);
+      $('close').addEventListener('click', () => window.close());
+      $('f-todo').addEventListener('click', () => {
+        filter = 'todo';
+        render();
+      });
+      $('f-all').addEventListener('click', () => {
+        filter = 'all';
+        render();
+      });
+      document.fonts.ready.then(report);
+      load();
+    </script>
+  </body>
+</html>

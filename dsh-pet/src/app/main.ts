@@ -154,6 +154,7 @@ async function boot(): Promise<void> {
       [
         join(packageRoot, 'runtime/electron-helper/index.html'),
         join(packageRoot, 'runtime/electron-helper/usage.html'),
+        join(packageRoot, 'runtime/electron-helper/alerts.html'),
       ],
       security.token,
     );

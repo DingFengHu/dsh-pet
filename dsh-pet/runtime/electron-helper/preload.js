@@ -80,6 +80,16 @@ contextBridge.exposeInMainWorld('petBridge', {
       height: Number(r.height),
     });
   },
+  // 右键菜单「报警收件箱」：开关报警面板，body 同上。
+  toggleAlertsPanel(body) {
+    const r = body && typeof body === 'object' ? body : {};
+    ipcRenderer.send('pet:toggle-alerts', {
+      x: Number(r.x),
+      y: Number(r.y),
+      width: Number(r.width),
+      height: Number(r.height),
+    });
+  },
   // 宠物间碰撞（跨窗 broker）：飞行方上报状态，主进程汇聚广播；被撞方收 pet:hit 后按新初速抛出。
   reportFlight(state) {
     ipcRenderer.send('pet:report-flight', state);

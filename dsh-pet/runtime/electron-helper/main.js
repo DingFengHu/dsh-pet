@@ -332,7 +332,28 @@ app.whenReady().then(() => {
     apiUrl: ORIGIN + PET_ROUTE + '/usage',
     zoom: () => dpi.petScale(),
   });
-  registerIpc({ ipcMain, petWindows, shell, openTarget: OPEN_TARGET, petRoute: PET_ROUTE, usageWindow });
+  // 右键菜单「报警收件箱」面板：同一套贴鱼身的单例窗口，页面换成 alerts.html
+  const alertsWindow = createUsageWindow({
+    BrowserWindow,
+    screen,
+    helperDir: __dirname,
+    apiUrl: ORIGIN + PET_ROUTE + '/sre-alerts',
+    zoom: () => dpi.petScale(),
+    page: 'alerts.html',
+    tag: 'alerts',
+    width: 392,
+    windowTitle: '报警收件箱',
+    name: 'alerts panel',
+  });
+  registerIpc({
+    ipcMain,
+    petWindows,
+    shell,
+    openTarget: OPEN_TARGET,
+    petRoute: PET_ROUTE,
+    usageWindow,
+    alertsWindow,
+  });
   createDisplaySync({ screen, petWindows, dpi });
 
   // 冒烟自检（默认关闭）：DSH_PET_SMOKE=1 时延时截图到 DSH_PET_SMOKE_OUT 后退出，
