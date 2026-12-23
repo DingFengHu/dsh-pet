@@ -254,7 +254,7 @@ const tray = createTray({
 });
 
 // 再次双击桌面图标：单实例锁把这次启动转成 second-instance 事件（只有独立应用持锁），
-// 已在运行时把宠物召回——显示、重新置顶、回到初始位置。
+// 已在运行时把宠物召回——显示、重新置顶、回到初始位置；渲染进程已死则重建窗口。
 app.on('second-instance', () => {
   console.error('[dsh-pet-desktop-helper] second launch: recalling pets');
   recall.recall();
