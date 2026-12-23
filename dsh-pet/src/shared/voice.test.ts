@@ -1,13 +1,14 @@
 /**
  * 端侧语音播报（src/shared/voice.ts）的判定行为测试：这一句到底该不该念。
  *
- * 六条契约：
+ * 七条契约：
  *   1. 只有叶子点名本端才念——`voiceTo` 缺省或是另一端，都只弹气泡；
  *   2. 点名了还要总开关开着，否则一样静音；
  *   3. 网页端页面不可见时不念（没人在看就不出声）；
  *   4. 合成失败落到 `failed`，界面留一个静音喇叭而不是什么都没有；
  *   5. 超长正文只念开头一段（气泡仍显示全文）；
- *   6. 每句都报一次 `start` 与一次 `end`，气泡靠它决定何时收起。
+ *   6. 每句都报一次 `start` 与一次 `end`，气泡靠它决定何时收起；
+ *   7. 宿主说要静音（剪映在运行）就不合成、不报事件，气泡按平时的时长显示。
  *
  * 播放本身（Audio / blob）在浏览器里才有意义，这里只钉住「有没有发合成请求」与状态。
  */
@@ -30,11 +31,18 @@ import {
 } from './voice.ts';
 
 /** 假的合成端点：记录每次请求，响应默认是一个假音频；`ok: false` 模拟宿主返回失败。 */
-function stubFetch(options: { ok?: boolean } = {}): { calls: Array<{ text: string }>; restore: () => void } {
+function stubFetch(options: { ok?: boolean; quiet?: boolean | 'down' } = {}): {
+  calls: Array<{ text: string }>;
+  restore: () => void;
+} {
   const ok = options.ok ?? true;
   const calls: Array<{ text: string }> = [];
   const previous = globalThis.fetch;
-  (globalThis as { fetch: unknown }).fetch = async (_url: string, init?: { body?: string }) => {
+  (globalThis as { fetch: unknown }).fetch = async (url: string, init?: { body?: string }) => {
+    if (url.endsWith('/voice/quiet')) {
+      if (options.quiet === 'down') throw new Error('bridge down');
+      return { ok: true, json: async () => ({ ok: true, quiet: options.quiet === true }) };
+    }
     calls.push({ text: String((JSON.parse(init?.body ?? '{}') as { text?: unknown }).text ?? '') });
     return {
       ok,
@@ -290,6 +298,49 @@ describe('播放事件 —— 气泡靠它决定何时收起', () => {
   });
 });
 
+describe('宿主要求静音（剪映在运行）', () => {
+  test('推送与待办都不合成、不报事件，状态留在 idle；恢复后不补念旧的', async () => {
+    const events: VoiceUtteranceEvent[] = [];
+    const options = { quiet: true };
+    const fetchStub = stubFetch(options);
+    const restoreBrowser = stubBrowser();
+    const off = subscribeVoiceUtterance((event) => events.push(event));
+    try {
+      setSurface('desktop');
+      setVoiceConfig('', true);
+      speakAlert('老大，虎妞说：晚饭好了', 'muted-1');
+      playSayVoice({ text: '该喝水了', voiceTo: 'desktop' });
+      await flush();
+      assert.equal(fetchStub.calls.length, 0, '静音时不该去合成');
+      assert.equal(events.length, 0, '没有朗读事件，气泡才会按平时的时长显示');
+      assert.equal(getVoiceState(), 'idle', '主动静音不是合成失败，不挂失败角标');
+      options.quiet = false;
+      speakAlert('老大，新的一条', 'after-1');
+      await flush();
+      assert.deepEqual(fetchStub.calls, [{ text: '老大，新的一条' }]);
+    } finally {
+      off();
+      restoreBrowser();
+      fetchStub.restore();
+    }
+  });
+
+  test('问不到宿主：照常念，不把提醒吞掉', async () => {
+    const fetchStub = stubFetch({ quiet: 'down' });
+    const restoreBrowser = stubBrowser();
+    try {
+      setSurface('desktop');
+      setVoiceConfig('', true);
+      speakAlert('老大，照念', 'down-1');
+      await flush();
+      assert.equal(fetchStub.calls.length, 1);
+    } finally {
+      restoreBrowser();
+      fetchStub.restore();
+    }
+  });
+});
+
 describe('setVoiceConfig —— 音量系数', () => {
   test('0.35 原样落到播放：audio.volume 就是 0.35', async () => {
     const sink = { volumes: [] as number[] };
@@ -422,13 +473,15 @@ describe('speakAlert —— 推送气泡跟「语音播报」总开关走', () =
     const restoreBrowser = stubBrowser(sink);
     const previous = globalThis.fetch;
     let aborted = false;
-    (globalThis as { fetch: unknown }).fetch = (_url: string, init?: { signal?: AbortSignal }) =>
-      new Promise((_resolve, reject) => {
-        init?.signal?.addEventListener('abort', () => {
-          aborted = true;
-          reject(new Error('aborted'));
-        });
-      });
+    (globalThis as { fetch: unknown }).fetch = (url: string, init?: { signal?: AbortSignal }) =>
+      url.endsWith('/voice/quiet')
+        ? Promise.resolve({ json: async () => ({ ok: true, quiet: false }) })
+        : new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              aborted = true;
+              reject(new Error('aborted'));
+            });
+          });
     try {
       setSurface('desktop');
       setVoiceConfig('', true);

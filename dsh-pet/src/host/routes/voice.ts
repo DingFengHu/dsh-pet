@@ -1,5 +1,5 @@
 /**
- * 语音领域：`/voice/speak` 合成与 `/voice/voices` 音色列表。
+ * 语音领域：`/voice/speak` 合成、`/voice/voices` 音色列表与 `/voice/quiet` 免打扰询问。
  *
  * 校验、排队与缓存都在语音服务里；这里只判定方法与 JSON，并把结论映射成路由应答。
  * 契约见 openapi.yaml，本模块不重复描述字段。
@@ -16,6 +16,11 @@ export async function handleVoiceRoutes(deps: PetRouteDeps, input: RouteInput): 
   if (rest === 'voice/voices') {
     if (method !== 'GET') return methodNotAllowed();
     return okResult({ ok: true, voices: deps.voice.listVoices() });
+  }
+
+  if (rest === 'voice/quiet') {
+    if (method !== 'GET') return methodNotAllowed();
+    return okResult({ ok: true, quiet: await deps.isQuiet() });
   }
 
   if (rest === 'voice/speak') {

@@ -13,8 +13,13 @@ const VOICES = [{ id: 'zh-CN-XiaoxiaoNeural', name: '晓晓', tag: '女 · 通�
 function makeDeps(
   speak: (raw: unknown) => Promise<unknown>,
   hear: (raw: unknown, signal?: AbortSignal) => Promise<unknown> = async () => ({ ok: true, text: '你好' }),
+  quiet = false,
 ): PetRouteDeps {
-  return { voice: { listVoices: () => VOICES, speak }, speech: { hear } } as unknown as PetRouteDeps;
+  return {
+    voice: { listVoices: () => VOICES, speak },
+    speech: { hear },
+    isQuiet: async () => quiet,
+  } as unknown as PetRouteDeps;
 }
 
 /** 造一次路由输入。 */
@@ -80,4 +85,12 @@ test('不相干的路径：交回 undefined，让下一个处理器接手', asyn
     input('state', 'GET'),
   );
   assert.equal(result, undefined);
+});
+
+test('GET /voice/quiet：返回当前是否静音；方法不对是 405', async () => {
+  const deps = makeDeps(async () => ({ ok: true, file: '/x' }), undefined, true);
+  const result = await handleVoiceRoutes(deps, input('voice/quiet', 'GET'));
+  assert.deepEqual(result?.kind === 'json' ? result.obj : null, { ok: true, quiet: true });
+  const wrong = await handleVoiceRoutes(deps, input('voice/quiet', 'POST'));
+  assert.equal(wrong?.kind === 'json' ? wrong.status : 0, 405);
 });

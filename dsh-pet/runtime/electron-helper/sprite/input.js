@@ -334,6 +334,8 @@ Object.assign(PetSprite.prototype, {
     const px = wx - this.winOffset.x;
     const py = wy - this.winOffset.y;
     const inBody = px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
+    // 刚移到身上：先让宿主查好要不要静音，点下去时音效不用等
+    if (inBody && !this.hoverBody) refreshClickQuiet();
     // 快捷键与拖拽都只在"光标在身体上"时生效，与提示/穿透同源，避免另一套判定
     this.hoverBody = inBody;
     // 光标存视口坐标（窗口原点 + 窗口内坐标）：窗口随宠物移动时贴光标不会漂。必须在 setTip 之前

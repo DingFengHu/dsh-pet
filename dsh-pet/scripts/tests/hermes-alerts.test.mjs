@@ -76,6 +76,7 @@ async function open(t, initial = snapshot(), lock) {
         });
       return route.fulfill({ json: current }).catch(() => {});
     }
+    if (path.endsWith('/voice/quiet')) return route.fulfill({ json: { ok: true, quiet: false } });
     writes.push({ path, body: request.postDataJSON() });
     if (path.endsWith('/hermes/ack')) return ack(route);
     return route.fulfill({ json: { ok: true } });
@@ -339,6 +340,32 @@ test('原生首拉、输入 busy/矩形和两按钮事件路径，pending 防重
   );
   assert.equal(await app.page.getByRole('button', { name: '知道了' }).count(), 0);
   assert.equal(await app.page.evaluate(() => window.busy), false);
+});
+
+test('静音期间积压的提醒：恢复出声后逐条确认也不补念，之后新来的照念', async (t) => {
+  const app = await native(t);
+  const spoken = await app.page.evaluate(async (base) => {
+    const spoken = [];
+    let quiet = true;
+    // 只换掉静音询问与朗读两处：朗读按真实口径，出声前也问一次
+    S = {
+      ...S,
+      isQuietNow: async () => quiet,
+      speakAlert: (_text, id) => void S.isQuietNow().then((q) => q || spoken.push(id)),
+    };
+    const show = async (counter, ...ids) => {
+      const alerts = ids.map((id) => ({ ...base, id }));
+      applyHermesAlertsLeaf({ counter, data: { petId: 'blue', alerts, stale: false } });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+    await show(10, 'q1', 'q2', 'q3');
+    quiet = false;
+    await show(11, 'q2', 'q3');
+    await show(12, 'q3');
+    await show(13, 'new');
+    return spoken;
+  }, alert);
+  assert.deepEqual(spoken, ['new']);
 });
 
 test('通知在四边、挂边、多屏和小屏内完整摆放，移动后命中区同步', async (t) => {

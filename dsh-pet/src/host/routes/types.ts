@@ -121,4 +121,6 @@ export interface PetRouteDeps {
   readonly assetRootFor: (ext: string) => string;
   /** 语音合成服务（校验、排队、缓存与上游调用都在里面）。 */
   readonly voice: VoiceService;
+  /** 现在该不该静音（剪映在运行）；端上出声前先问。 */
+  readonly isQuiet: () => Promise<boolean>;
 }

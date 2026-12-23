@@ -266,11 +266,38 @@ export function playSayVoice(say: { readonly text: string; readonly voiceTo?: Vo
   void speakIfEnabled(say.text); // 不 await：播放是旁路，不能挡住气泡与动画
 }
 
+/** 问宿主「现在该不该静音」的上限（ms）；比宿主查进程的 5s 上限略宽。 */
+const QUIET_TIMEOUT_MS = 6_000;
+
+/**
+ * 现在该不该静音：剪映在运行时宿主答 true（用户 2026-12-22 要求）。
+ * 自动朗读与点击音效出声前各问一次；手动点播是用户明确要听，不问。
+ * @returns 该静音为 true；问不到按 false，照常出声。
+ */
+export async function isQuietNow(): Promise<boolean> {
+  try {
+    const response = await fetch(voiceBase + '/voice/quiet', {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(QUIET_TIMEOUT_MS),
+    });
+    return ((await response.json()) as { quiet?: unknown } | null)?.quiet === true;
+  } catch {
+    return false;
+  }
+}
+
 /** 确认配置后再播；桌面端首次调用会顺手拉一次 `/config`。 */
 async function speakIfEnabled(text: string, playback?: AlertPlayback): Promise<void> {
   await loadConfigOnce();
   if (playback?.controller.signal.aborted) return;
   if (!voiceEnabled) {
+    setVoiceState('idle');
+    return;
+  }
+  // 必须在报 start 之前问：报了再收，气泡会按「念完了」提前消失。
+  const quiet = await isQuietNow();
+  if (playback?.controller.signal.aborted) return;
+  if (quiet) {
     setVoiceState('idle');
     return;
   }
