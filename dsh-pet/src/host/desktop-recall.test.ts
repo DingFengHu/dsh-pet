@@ -22,7 +22,7 @@ interface RecallModule {
 const { createRecall } = createRequire(import.meta.url)('../../runtime/electron-helper/main/recall.js') as RecallModule;
 
 /** 假窗口：记录收到的调用。 */
-function fakeWindow(options: { visible?: boolean; destroyed?: boolean } = {}) {
+function fakeWindow(options: { visible?: boolean; destroyed?: boolean; crashed?: boolean } = {}) {
   const calls: string[] = [];
   let visible = options.visible ?? true;
   return {
@@ -38,35 +38,70 @@ function fakeWindow(options: { visible?: boolean; destroyed?: boolean } = {}) {
       calls.push('hide');
     },
     setAlwaysOnTop: (flag: boolean, level: string) => calls.push(`top:${flag}:${level}`),
-    webContents: { send: (channel: string) => calls.push(`send:${channel}`) },
+    webContents: {
+      send: (channel: string) => calls.push(`send:${channel}`),
+      isCrashed: () => options.crashed === true,
+    },
   };
 }
 
 function harness(windows: Array<ReturnType<typeof fakeWindow>>) {
   const offTaskbar: unknown[] = [];
   const changes: boolean[] = [];
+  const rebuilds: string[] = [];
   const recall = createRecall({
     petWindows: {
       state: { windows: new Map(windows.map((w, i) => [String(i), w])) },
       keepOffTaskbar: (win: unknown) => offTaskbar.push(win),
+      closeAll: () => rebuilds.push('closeAll'),
+      create: () => rebuilds.push('create'),
     },
     topmostLevel: 'screen-saver',
     onChange: (hidden: boolean) => changes.push(hidden),
   });
-  return { recall, offTaskbar, changes };
+  return { recall, offTaskbar, changes, rebuilds };
 }
 
 describe('createRecall', () => {
   test('召回：隐藏的窗口重新显示，所有窗口重钉置顶，再通知渲染端回家', () => {
     const shown = fakeWindow();
     const hidden = fakeWindow({ visible: false });
-    const { recall, offTaskbar, changes } = harness([shown, hidden]);
+    const { recall, offTaskbar, changes, rebuilds } = harness([shown, hidden]);
     recall.recall();
     assert.deepEqual(shown.calls, ['top:true:screen-saver', 'send:pet:go-home']);
     assert.deepEqual(hidden.calls, ['showInactive', 'top:true:screen-saver', 'send:pet:go-home']);
     assert.equal(offTaskbar.length, 2, '显示后要再摘一次任务栏按钮');
     assert.equal(recall.isHidden(), false);
     assert.deepEqual(changes, [false]);
+    assert.deepEqual(rebuilds, [], '渲染进程都活着时不重建窗口');
+  });
+
+  test('召回：渲染进程已死的空壳窗口关掉重建，不再往里发消息', () => {
+    const alive = fakeWindow();
+    const dead = fakeWindow({ crashed: true });
+    const { recall, changes, rebuilds } = harness([alive, dead]);
+    recall.hide();
+    recall.recall();
+    assert.deepEqual(rebuilds, ['closeAll', 'create']);
+    assert.equal(dead.calls.includes('send:pet:go-home'), false);
+    assert.equal(recall.isHidden(), false, '新窗口是显示的');
+    assert.deepEqual(changes, [true, false]);
+  });
+
+  test('召回：一个活窗口都没有（上次重建途中又死了、窗口已销毁）也重建', () => {
+    const empty = harness([]);
+    empty.recall.recall();
+    assert.deepEqual(empty.rebuilds, ['closeAll', 'create']);
+    const destroyed = harness([fakeWindow({ destroyed: true })]);
+    destroyed.recall.recall();
+    assert.deepEqual(destroyed.rebuilds, ['closeAll', 'create']);
+  });
+
+  test('隐藏与显示不触发重建', () => {
+    const { recall, rebuilds } = harness([fakeWindow({ crashed: true })]);
+    recall.hide();
+    recall.show();
+    assert.deepEqual(rebuilds, []);
   });
 
   test('隐藏 → 显示：切换状态并通知托盘；显示不让宠物回家', () => {
