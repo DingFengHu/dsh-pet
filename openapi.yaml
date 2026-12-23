@@ -1925,6 +1925,31 @@ paths:
               schema:
                 type: string
 
+  /dsh-pet-7340/voice/quiet:
+    get:
+      tags: [Voice]
+      operationId: getVoiceQuiet
+      summary: 现在该不该静音
+      description: |
+        剪映（`JianyingPro.exe`）在运行时 `quiet` 为 true，端上自动朗读与桌面端点击音效出声前先问这里。
+        结果复用 3 秒；查询失败或非 Windows 恒为 false。`/voice/speak` 本身不受它限制。
+      responses:
+        "200":
+          description: 当前结论。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, quiet]
+                properties:
+                  ok:
+                    type: boolean
+                    const: true
+                  quiet:
+                    type: boolean
+        "405":
+          description: 方法不是 GET。
+
   /dsh-pet-7340/voice/speak:
     post:
       tags: [Voice]

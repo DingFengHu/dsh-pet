@@ -6,9 +6,15 @@ import { test } from 'node:test';
 
 const sprite = readFileSync(new URL('../../runtime/electron-helper/sprite.js', import.meta.url), 'utf8');
 
-function fixture(base: string, enabled: boolean | undefined = true, failure?: 'construct' | 'play' | 'reject') {
+function fixture(
+  base: string,
+  enabled: boolean | undefined = true,
+  failure?: 'construct' | 'play' | 'reject',
+  quiet = false,
+) {
   let now = 1000;
   const sounds: Array<{ url: string; plays: number; currentTime: number; volume: number }> = [];
+  let hang = false;
   const config: { clickSoundEnabled: boolean | undefined } = { clickSoundEnabled: enabled };
   const controls = runInNewContext(sprite + '\n({ play: playClickSound })', {
     BASE: base,
@@ -16,6 +22,7 @@ function fixture(base: string, enabled: boolean | undefined = true, failure?: 'c
     config,
     navigator: { platform: 'Win32' },
     Date: { now: () => now },
+    S: { isQuietNow: () => (hang ? new Promise(() => {}) : Promise.resolve(quiet)) },
     Audio: class {
       url: string;
       plays = 0;
@@ -37,41 +44,52 @@ function fixture(base: string, enabled: boolean | undefined = true, failure?: 'c
     ...controls,
     sounds,
     config,
+    setQuiet: (next: boolean, slow = false) => {
+      quiet = next;
+      hang = slow;
+    },
     advance: (ms: number) => {
       now += ms;
     },
   };
 }
 
-test('desktop click sound uses the bridge asset channel in bridge mode', () => {
+test('desktop click sound uses the bridge asset channel in bridge mode', async () => {
   const audio = fixture('dsh-pet-bridge://dsh-pet/dsh-pet-7340');
   audio.play();
+  await setImmediate();
   assert.equal(audio.sounds[0].url, 'dsh-pet-bridge://dsh-pet/dsh-pet-7340/sound/click-duck.wav');
 });
 
-test('desktop click sound retains direct HTTP in legacy mode', () => {
+test('desktop click sound retains direct HTTP in legacy mode', async () => {
   const audio = fixture('http://127.0.0.1:3080/dsh-pet-7340');
   audio.play();
+  await setImmediate();
   assert.equal(audio.sounds[0].url, 'http://127.0.0.1:3080/dsh-pet-7340/sound/click-duck.wav');
 });
 
-test('disabled or absent click-sound settings never create an audio request', () => {
+test('disabled or absent click-sound settings never create an audio request', async () => {
   const audio = fixture('dsh-pet-bridge://dsh-pet/dsh-pet-7340', false);
   audio.play();
+  await setImmediate();
   audio.config.clickSoundEnabled = undefined;
   audio.advance(100);
   audio.play();
+  await setImmediate();
   assert.equal(audio.sounds.length, 0);
 });
 
-test('click sound reuses its audio element and throttles rapid clicks', () => {
+test('click sound reuses its audio element and throttles rapid clicks', async () => {
   const audio = fixture('dsh-pet-bridge://dsh-pet/dsh-pet-7340');
   audio.play();
+  await setImmediate();
   audio.advance(99);
   audio.play();
+  await setImmediate();
   assert.equal(audio.sounds[0].plays, 1);
   audio.advance(1);
   audio.play();
+  await setImmediate();
   assert.equal(audio.sounds.length, 1);
   assert.equal(audio.sounds[0].plays, 2);
   assert.equal(audio.sounds[0].currentTime, 0);
@@ -85,3 +103,27 @@ for (const failure of ['construct', 'play', 'reject'] as const) {
     await setImmediate();
   });
 }
+
+test('click sound stays silent while the host reports quiet (editor running)', async () => {
+  const base = 'dsh-pet-bridge://dsh-pet/dsh-pet-7340';
+  const muted = fixture(base, true, undefined, true);
+  muted.play();
+  await setImmediate();
+  assert.equal(muted.sounds.length, 0);
+});
+
+test('repeat clicks reuse the last answer instead of waiting, and pick up a change on the next click', async () => {
+  const audio = fixture('dsh-pet-bridge://dsh-pet/dsh-pet-7340');
+  audio.play();
+  await setImmediate();
+  audio.setQuiet(false, true);
+  audio.advance(5_000);
+  audio.play();
+  await setImmediate();
+  assert.equal(audio.sounds[0].plays, 2, 'a slow refresh must not delay the sound');
+  audio.setQuiet(true);
+  audio.advance(30_001);
+  audio.play();
+  await setImmediate();
+  assert.equal(audio.sounds[0].plays, 2, 'an expired answer is asked again before playing');
+});

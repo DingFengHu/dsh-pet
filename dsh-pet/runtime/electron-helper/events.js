@@ -279,6 +279,7 @@ function applyHermesAlertsLeaf(leaf) {
   if (!snapshot) return;
   for (const sprite of sprites) {
     sprite.hermesAlerts = snapshot;
+    sprite.muteQueuedAlerts();
     sprite.renderBubble();
   }
 }

@@ -14,6 +14,7 @@ import { createPetLookup } from './plugin/pet-lookup.ts';
 import { createDownloadReport } from './plugin/download-report.ts';
 import { createWorkStatusBridge } from './plugin/work-status-bridge.ts';
 import { registerTodoReminders } from './plugin/todo-reminders.ts';
+import { createQuietCheck } from './voice/quiet.ts';
 import { createVoiceService } from './voice/speak.ts';
 import { TODO_FILE_NAME, TodoStore } from './todo/store.ts';
 import { createHermesAlerts, externalSink, HERMES_STATE_FILE } from './hermes-alerts.ts';
@@ -131,6 +132,8 @@ export function apply(ctx: any): void {
     sreAlerts,
     // 语音合成：缓存落 userRoot，失败只留日志，不打断宿主
     voice: createVoiceService({ userRoot, log }),
+    // 剪映运行时静音：只在快出声时查进程，没有常驻轮询
+    isQuiet: createQuietCheck({ log }),
   };
   const httpRoute = createHttpRoute(deps);
   registerHttpRoute(ctx, httpRoute.handlePetRoute);

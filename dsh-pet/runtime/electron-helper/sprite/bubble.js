@@ -101,6 +101,21 @@ Object.assign(PetSprite.prototype, {
     this.syncInputRegions();
   },
 
+  /**
+   * 静音期间到的提醒一律记为「已念」，包括排在后面、还没轮到显示的：
+   * 否则关掉剪映后逐条点「知道了」，积压的会一条条补念出来。
+   */
+  muteQueuedAlerts() {
+    if (!this.seenAlertIds) this.seenAlertIds = new Set();
+    if (!this.spokenAlertIds) this.spokenAlertIds = new Set();
+    const fresh = this.hermesAlerts.alerts.map((item) => item.id).filter((id) => !this.seenAlertIds.has(id));
+    if (!fresh.length) return;
+    for (const id of fresh) this.seenAlertIds.add(id);
+    void S.isQuietNow().then((quiet) => {
+      if (quiet) for (const id of fresh) this.spokenAlertIds.add(id);
+    });
+  },
+
   renderBubble() {
     // 待办面板占气泡槽且优先级最高：它是用户主动打开的窗口，其余气泡一律让位。
     // 面板是外部塞进来的 DOM，重建 innerHTML 会把它自己抹掉，所以这一段只补显隐与让位。

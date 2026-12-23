@@ -103,6 +103,7 @@ const scriptGlobals = {
   isOpenShortcut: 'readonly',
   isUsageShortcut: 'readonly',
   playClickSound: 'readonly',
+  refreshClickQuiet: 'readonly',
   // events.js
   startLoops: 'readonly',
 };
