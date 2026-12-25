@@ -109,7 +109,7 @@ dsh-pet 的宿主半侧向 DSH 自己的 Web 服务注册了**一条前缀路由
 `GET /state` 的 `sections.hermesAlerts` 是独立当前快照，首次读取也要恢复。待办与 DSH 工作状态保持原有语义。
 
 - `POST /dsh-pet-7340/hermes/ack`：只接收 `{ id }`，`ok: true` 才表示本地确认已落盘。不会回答、批准、取消或重跑 Hermes 任务。
-- 来源离线时保留提醒及过期提示，仍可点击“知道了”本地忽略。
+- 来源离线时保留提醒及过期提示，仍可点击“知道了”本地忽略；一次收掉多条时，客户端逐条调用本接口。
 - 查看会话使用提醒内经验证的 Hermes 链接，不调用 DSH 的 `focus-session`。
 - 接入、边界与回滚见 [HERMES.md](HERMES.md)。
 

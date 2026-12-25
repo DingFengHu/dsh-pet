@@ -368,6 +368,129 @@ test('静音期间积压的提醒：恢复出声后逐条确认也不补念，�
   assert.deepEqual(spoken, ['new']);
 });
 
+const three = ['一', '二', '三'].map((n, i) => ({
+  ...alert,
+  id: 'id-' + i,
+  title: 'Claude ' + n,
+  message: '正文' + n,
+}));
+const button = (app, name) => app.page.getByRole('button', { name, exact: true });
+const labels = (app) =>
+  app.page
+    .locator('.dsh-pet-hermes-btn')
+    .evaluateAll((list) => list.filter((b) => !b.hidden).map((b) => b.textContent));
+
+test('多条提醒用上一条/下一条来回切，不发确认；最后一条是知道了，点了才把看过的都收掉', async (t) => {
+  const app = await open(t, snapshot(three));
+  await app.page.getByText('正文一').waitFor();
+  assert.deepEqual(await labels(app), ['查看对话', '上一条', '下一条']);
+  assert.equal(await button(app, '上一条').isDisabled(), true);
+  await app.page.getByText('老大，Claude 一 (1/3)').waitFor();
+  await button(app, '下一条').click();
+  await app.page.getByText('正文二').waitFor();
+  await button(app, '上一条').click();
+  await app.page.getByText('正文一').waitFor();
+  await button(app, '下一条').click();
+  // 切去待办再回来，仍停在刚才那一条
+  await app.page.evaluate(() => window.slots.showTodo());
+  await app.page.getByText('用户待办').waitFor();
+  await app.page.evaluate(() => window.slots.hideTodo());
+  await app.page.getByText('正文二').waitFor();
+  await button(app, '下一条').click();
+  await app.page.getByText('正文三').waitFor();
+  assert.deepEqual(await labels(app), ['查看对话', '上一条', '知道了']);
+  assert.deepEqual(app.writes, [], '翻页不能写任何东西');
+  await button(app, '知道了').click();
+  await app.page.getByText('已确认，等待同步').waitFor();
+  assert.deepEqual(
+    app.writes.map((w) => w.body.id),
+    ['id-0', 'id-1', 'id-2'],
+  );
+  await app.update(snapshot([]));
+  await button(app, '知道了').waitFor({ state: 'detached' });
+});
+
+test('只有一条时没有上一条；停在最后一条时来了新的，按钮变回下一条', async (t) => {
+  const app = await open(t, snapshot(three.slice(0, 1)));
+  await app.page.getByText('正文一').waitFor();
+  assert.deepEqual(await labels(app), ['查看对话', '知道了']);
+  await app.update(snapshot(three.slice(0, 2)));
+  await button(app, '下一条').waitFor();
+  assert.equal(await app.page.getByText('正文一').isVisible(), true);
+  assert.deepEqual(app.writes, []);
+});
+
+test('批量确认中有一条失败：报错可重试，已确认的不再重发', async (t) => {
+  const app = await open(t, snapshot(three));
+  await button(app, '下一条').click();
+  await button(app, '下一条').click();
+  app.setAck((route) => route.fulfill({ json: { ok: route.request().postDataJSON().id !== 'id-1' } }));
+  await button(app, '知道了').click();
+  await app.page.getByText('确认失败，请重试').waitFor();
+  app.setAck((route) => route.fulfill({ json: { ok: true } }));
+  await button(app, '知道了').click();
+  await app.page.getByText('已确认，等待同步').waitFor();
+  assert.deepEqual(
+    app.writes.map((w) => w.body.id),
+    ['id-0', 'id-1', 'id-1', 'id-2'],
+  );
+});
+
+test('确认过的提醒用同一 id 再次出现，仍然可以确认', async (t) => {
+  const app = await open(t, snapshot(three.slice(0, 1)));
+  await button(app, '知道了').click();
+  await app.page.getByText('已确认，等待同步').waitFor();
+  await app.update(snapshot(three.slice(1, 2)));
+  await app.page.getByText('正文二').waitFor();
+  await app.update(snapshot(three.slice(0, 2)));
+  await app.page.getByText('正文一').waitFor();
+  await button(app, '下一条').click();
+  await button(app, '知道了').click();
+  await app.page.getByText('已确认，等待同步').waitFor();
+  assert.deepEqual(
+    app.writes.map((w) => w.body.id),
+    ['id-0', 'id-0', 'id-1'],
+  );
+});
+
+test('双击下一条只翻页，不会把刚翻到的最后一条收掉', async (t) => {
+  const app = await open(t, snapshot(three.slice(0, 2)));
+  await button(app, '下一条').dblclick();
+  await app.page.getByText('正文二').waitFor();
+  assert.equal(await button(app, '知道了').isDisabled(), false);
+  assert.deepEqual(app.writes, []);
+  await button(app, '知道了').click();
+  await app.page.getByText('已确认，等待同步').waitFor();
+  assert.equal(app.writes.length, 2);
+});
+
+test('原生翻页：每条只念一次，往回翻不重念，气泡重新摆放且命中区同步', async (t) => {
+  const app = await native(t);
+  await app.page.evaluate((alerts) => {
+    window.spoken = [];
+    S = { ...S, isQuietNow: async () => false, speakAlert: (_text, id) => window.spoken.push(id) };
+    alerts[1].message = '很长的正文。'.repeat(40);
+    applyHermesAlertsLeaf({ counter: 2, data: { petId: 'blue', alerts, stale: false } });
+  }, three);
+  await button(app, '下一条').click();
+  const shown = await app.page.evaluate(() => {
+    const rect = nativeSprite.bubble.getBoundingClientRect();
+    const bounds = nativeSprite.visibleClampRect();
+    return {
+      title: window.__dshPetDebug.lastBubbleTitle,
+      sameRegion: regions.rects[0].height === rect.height && regions.rects[0].y === rect.y,
+      inside: rect.top >= bounds.y && rect.bottom <= bounds.y + bounds.h,
+      oneRow: new Set([...document.querySelectorAll('.dsh-pet-hermes-btn')].map((b) => b.offsetTop)).size === 1,
+    };
+  });
+  assert.deepEqual(shown, { title: 'Claude 二', sameRegion: true, inside: true, oneRow: true });
+  await button(app, '上一条').click();
+  await button(app, '下一条').click();
+  await button(app, '下一条').click();
+  assert.deepEqual(await app.page.evaluate(() => window.spoken), ['id-0', 'id-1', 'id-2']);
+  assert.equal(await app.page.evaluate(() => window.wrongFocus), 0);
+});
+
 test('通知在四边、挂边、多屏和小屏内完整摆放，移动后命中区同步', async (t) => {
   const app = await native(t);
   await app.page.evaluate((alert) => {
