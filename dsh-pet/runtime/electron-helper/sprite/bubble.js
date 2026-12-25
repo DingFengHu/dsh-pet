@@ -121,6 +121,8 @@ Object.assign(PetSprite.prototype, {
     // 面板是外部塞进来的 DOM，重建 innerHTML 会把它自己抹掉，所以这一段只补显隐与让位。
     this.bubble.classList.toggle('dsh-pet-todo-bubble', this.todoOpen);
     const alerts = S.selectHermesAlerts(this.hermesAlerts, this.pet.id, this.frozen);
+    // 提醒真的清空了（不是锁定隐藏）才忘掉看过的记录。
+    if (!this.hermesAlerts?.alerts.length) this.alertPager?.sync([]);
     if (this.todoOpen || !alerts.length) {
       this.hermesPanel?.dispose();
       this.hermesPanel = null;

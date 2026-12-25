@@ -432,8 +432,36 @@ test('批量确认中有一条失败：报错可重试，已确认的不再重�
   await app.page.getByText('已确认，等待同步').waitFor();
   assert.deepEqual(
     app.writes.map((w) => w.body.id),
-    ['id-0', 'id-1', 'id-2', 'id-1'],
+    ['id-0', 'id-1', 'id-1', 'id-2'],
   );
+});
+
+test('确认过的提醒用同一 id 再次出现，仍然可以确认', async (t) => {
+  const app = await open(t, snapshot(three.slice(0, 1)));
+  await button(app, '知道了').click();
+  await app.page.getByText('已确认，等待同步').waitFor();
+  await app.update(snapshot(three.slice(1, 2)));
+  await app.page.getByText('正文二').waitFor();
+  await app.update(snapshot(three.slice(0, 2)));
+  await app.page.getByText('正文一').waitFor();
+  await button(app, '下一条').click();
+  await button(app, '知道了').click();
+  await app.page.getByText('已确认，等待同步').waitFor();
+  assert.deepEqual(
+    app.writes.map((w) => w.body.id),
+    ['id-0', 'id-0', 'id-1'],
+  );
+});
+
+test('双击下一条只翻页，不会把刚翻到的最后一条收掉', async (t) => {
+  const app = await open(t, snapshot(three.slice(0, 2)));
+  await button(app, '下一条').dblclick();
+  await app.page.getByText('正文二').waitFor();
+  assert.equal(await button(app, '知道了').isDisabled(), false);
+  assert.deepEqual(app.writes, []);
+  await button(app, '知道了').click();
+  await app.page.getByText('已确认，等待同步').waitFor();
+  assert.equal(app.writes.length, 2);
 });
 
 test('原生翻页：每条只念一次，往回翻不重念，气泡重新摆放且命中区同步', async (t) => {

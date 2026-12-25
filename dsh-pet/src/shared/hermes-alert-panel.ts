@@ -241,22 +241,25 @@ export function createHermesAlertPanel(options: {
     show(options.pager.move(delta));
     options.onNavigate?.();
   }
-  /** 把看过的逐条确认；宿主期间已自行移除的跳过，任何一条失败都可以再点一次重试。 */
+  /** 把看过的逐条确认；宿主期间已自行移除的跳过；失败就停下，再点一次从那条继续。 */
   async function acknowledgeViewed(): Promise<void> {
     if (!page || pending || !unconfirmed().length) return;
     // 用户 2026-11-08 要求：点「知道了」立即停掉这一条的语音，不等确认请求回来。
-    stopAlertSpeech(page.alert.id);
+    const current = page.alert.id;
+    stopAlertSpeech(current);
     pending = true;
     error = '';
     paint();
     let ok = true;
     for (const id of unconfirmed()) {
       if (!options.pager.viewed().includes(id)) continue;
-      if (await acknowledge(options.baseUrl ?? ROUTE_PATH, id)) acknowledged.add(id);
-      else ok = false;
+      ok = await acknowledge(options.baseUrl ?? ROUTE_PATH, id);
+      if (!ok) break;
+      // 快照可能比响应先到：已经移除的不记，免得同一 id 再来时被当成确认过。
+      if (options.pager.viewed().includes(id)) acknowledged.add(id);
     }
     pending = false;
-    error = ok ? '' : '确认失败，请重试';
+    if (page?.alert.id === current) error = ok ? '' : '确认失败，请重试';
     paint();
   }
   open.addEventListener(
@@ -294,12 +297,24 @@ export function createHermesAlertPanel(options: {
     { signal: controller.signal },
   );
   prev.addEventListener('click', () => turn(-1), { signal: controller.signal });
-  next.addEventListener('click', () => (isLast() ? void acknowledgeViewed() : turn(1)), { signal: controller.signal });
+  next.addEventListener(
+    'click',
+    (event) => {
+      if (!isLast()) turn(1);
+      // 双击「下一条」时第二下会落在刚变出来的「知道了」上，不能把还没看的最后一条收掉。
+      else if (event.detail <= 1) void acknowledgeViewed();
+    },
+    { signal: controller.signal },
+  );
   return {
     el,
     /** 灌入最新列表，返回当前显示的那一条。 */
     update(view: HermesAlertView): HermesAlert | null {
-      show(options.pager.sync(view.alerts));
+      const to = options.pager.sync(view.alerts);
+      // 同一会话再次失败会用回同一个 id，离开过列表就不算确认过。
+      const ids = new Set(view.alerts.map((alert) => alert.id));
+      for (const id of acknowledged) if (!ids.has(id)) acknowledged.delete(id);
+      show(to);
       return page?.alert ?? null;
     },
     dispose(): void {
