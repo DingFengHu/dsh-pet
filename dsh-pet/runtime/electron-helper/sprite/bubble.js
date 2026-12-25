@@ -103,7 +103,7 @@ Object.assign(PetSprite.prototype, {
 
   /**
    * 静音期间到的提醒一律记为「已念」，包括排在后面、还没轮到显示的：
-   * 否则关掉剪映后逐条点「知道了」，积压的会一条条补念出来。
+   * 否则关掉剪映后逐条点「下一条」，积压的会一条条补念出来。
    */
   muteQueuedAlerts() {
     if (!this.seenAlertIds) this.seenAlertIds = new Set();
@@ -120,8 +120,8 @@ Object.assign(PetSprite.prototype, {
     // 待办面板占气泡槽且优先级最高：它是用户主动打开的窗口，其余气泡一律让位。
     // 面板是外部塞进来的 DOM，重建 innerHTML 会把它自己抹掉，所以这一段只补显隐与让位。
     this.bubble.classList.toggle('dsh-pet-todo-bubble', this.todoOpen);
-    const alert = S.selectHermesAlert(this.hermesAlerts, this.pet.id, this.frozen);
-    if (this.todoOpen || !alert) {
+    const alerts = S.selectHermesAlerts(this.hermesAlerts, this.pet.id, this.frozen);
+    if (this.todoOpen || !alerts.length) {
       this.hermesPanel?.dispose();
       this.hermesPanel = null;
     }
@@ -133,12 +133,16 @@ Object.assign(PetSprite.prototype, {
       this.syncInputBusy();
       return;
     }
-    if (alert) {
+    if (alerts.length) {
       this.bubbleSlot = 'hermes';
       if (!this.hermesPanel) {
         this.bubble.replaceChildren();
+        // 翻页位置跟着宠物走：待办、锁定让面板重建后仍停在原来那条。
+        if (!this.alertPager) this.alertPager = S.createHermesAlertPager();
         this.hermesPanel = S.createHermesAlertPanel({
           baseUrl: BASE,
+          pager: this.alertPager,
+          onNavigate: () => this.renderBubble(),
           open: (url) => window.petBridge.openHermesConversation(url),
           copy: (text) => window.petBridge.copyText(text),
         });
@@ -150,13 +154,13 @@ Object.assign(PetSprite.prototype, {
         });
         this.bubble.appendChild(this.hermesPanel.el);
       }
-      this.hermesPanel.update({ alert, stale: this.hermesAlerts.stale, count: this.hermesAlerts.alerts.length });
-      // 推送气泡朗读：每条提醒只念一次（换到新的一条才念），受「语音播报」总开关控制（共享层把关）。
+      const alert = this.hermesPanel.update({ alerts });
+      // 推送气泡朗读：每条提醒只念一次（换到没念过的一条才念，往回翻不重念），受「语音播报」总开关控制（共享层把关）。
       if (!this.spokenAlertIds) this.spokenAlertIds = new Set();
       if (!this.spokenAlertIds.has(alert.id)) {
         this.spokenAlertIds.add(alert.id);
         const head = S.hermesTitle(alert.title);
-        // 传提醒 id：点「知道了」时面板按它停掉这一条的朗读。
+        // 传提醒 id：点「知道了」或翻走时面板按它停掉这一条的朗读。
         // 正文先去掉 Markdown 符号再念：星号、链接地址不念（用户 2026-12-11）。
         S.speakAlert(head + (/[：:。！？!?]$/.test(head) ? '' : '。') + S.markdownToSpeech(alert.message), alert.id);
       }

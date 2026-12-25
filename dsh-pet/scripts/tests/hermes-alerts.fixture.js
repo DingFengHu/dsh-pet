@@ -18,9 +18,7 @@ function Card(props) {
   const slots = useSlots({
     workStatusEnabled: true,
     workTerminal: true,
-    hermesAlert: shared.selectHermesAlert(props.hermesAlerts, props.cfg.id, locked || props.lock?.locked === true),
-    hermesCount: props.hermesAlerts?.alerts.length ?? 0,
-    hermesStale: props.hermesAlerts?.stale ?? false,
+    hermesAlerts: shared.selectHermesAlerts(props.hermesAlerts, props.cfg.id, locked || props.lock?.locked === true),
     onFocusSession: () => window.wrongFocus++,
   });
   window.slots = slots;

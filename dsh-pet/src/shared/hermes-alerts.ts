@@ -63,11 +63,58 @@ export function readHermesAlerts(leaf: StateLeaf | undefined): HermesAlerts | nu
   };
 }
 
-/** 只为目标宠物选第一条，锁定时不占槽，不生成任何本地提醒。 */
-export function selectHermesAlert(
+/** 只为目标宠物给出全部提醒，锁定时为空（不占槽），不生成任何本地提醒。 */
+export function selectHermesAlerts(
   snapshot: HermesAlerts | null | undefined,
   petId: string,
   locked: boolean,
-): HermesAlert | null {
-  return !locked && snapshot?.petId === petId ? (snapshot.alerts[0] ?? null) : null;
+): readonly HermesAlert[] {
+  return !locked && snapshot?.petId === petId ? snapshot.alerts : [];
 }
+
+/** 当前显示的一条及其位置（index 从 0 起）。 */
+export interface HermesAlertPage {
+  readonly alert: HermesAlert;
+  readonly index: number;
+  readonly count: number;
+}
+
+/**
+ * 提醒翻页的位置（用户 2026-12-25：上一条 / 下一条来回切）。只记位置和看过哪些，不确认、不删除。
+ * 由调用方持有，面板因待办或锁定重建后仍停在原来那条。
+ */
+export function createHermesAlertPager() {
+  let alerts: readonly HermesAlert[] = [];
+  let index = 0;
+  const seen = new Set<string>();
+  const page = (): HermesAlertPage | null => {
+    const alert = alerts[index];
+    if (!alert) return null;
+    seen.add(alert.id);
+    return { alert, index, count: alerts.length };
+  };
+  return {
+    /** 换成最新列表：停在原来那条；更靠前的新提醒先显示；原来那条没了就去第一条没看过的，都看过则就近。 */
+    sync(next: readonly HermesAlert[]): HermesAlertPage | null {
+      const current = alerts[index]?.id;
+      alerts = next;
+      const ids = new Set(next.map((alert) => alert.id));
+      for (const id of seen) if (!ids.has(id)) seen.delete(id);
+      const at = next.findIndex((alert) => alert.id === current);
+      const unseen = next.findIndex((alert) => !seen.has(alert.id));
+      if (unseen >= 0 && (at < 0 || unseen < at)) index = unseen;
+      else index = at >= 0 ? at : Math.max(0, Math.min(index, next.length - 1));
+      return page();
+    },
+    /** 前后移动，到两端为止。 */
+    move(delta: number): HermesAlertPage | null {
+      index = Math.max(0, Math.min(index + delta, alerts.length - 1));
+      return page();
+    },
+    /** 仍在列表里、已经显示过的提醒 id，按列表顺序。 */
+    viewed: (): string[] => alerts.map((alert) => alert.id).filter((id) => seen.has(id)),
+  };
+}
+
+/** 见 {@link createHermesAlertPager}。 */
+export type HermesAlertPager = ReturnType<typeof createHermesAlertPager>;

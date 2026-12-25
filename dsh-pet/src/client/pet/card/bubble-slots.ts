@@ -98,10 +98,8 @@ export interface BubbleComponents {
 
 /** 每次渲染由 PetCard 提供的视图输入。 */
 export interface BubbleSlotsInput {
-  /** 目标宠物当前首条提醒，锁定时为 null。 */
-  hermesAlert?: HermesAlert | null;
-  hermesStale?: boolean;
-  hermesCount?: number;
+  /** 目标宠物的全部提醒，锁定时为空。 */
+  hermesAlerts?: readonly HermesAlert[];
   /** 配置是否启用工作状态联动。 */
   workStatusEnabled: boolean;
   /** 工作状态是否处于终态。 */
@@ -249,7 +247,7 @@ export function createBubbleSlots(rt: BubbleSlotsRuntime, components: BubbleComp
     const node = (): ReactNode => {
       const slot = decideBubbleSlot({
         todoOn,
-        hermesOn: !!input.hermesAlert,
+        hermesOn: !!input.hermesAlerts?.length,
         workTerminal: input.workTerminal,
         workOn,
         workText,
@@ -258,12 +256,8 @@ export function createBubbleSlots(rt: BubbleSlotsRuntime, components: BubbleComp
         whisperText,
       });
       if (slot === 'todo') return h(TodoBubble, { on: todoOn, onClose: hideTodo });
-      if (slot === 'hermes' && input.hermesAlert) {
-        return h(components.hermesBubble, {
-          alert: input.hermesAlert,
-          stale: input.hermesStale ?? false,
-          count: input.hermesCount ?? 1,
-        });
+      if (slot === 'hermes' && input.hermesAlerts) {
+        return h(components.hermesBubble, { alerts: input.hermesAlerts });
       }
       if (slot === 'whisper') {
         return whisperText === null

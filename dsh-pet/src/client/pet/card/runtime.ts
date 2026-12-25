@@ -12,7 +12,7 @@ import { resolveFontPx } from '../../../shared/fonts.ts';
 import { resolvePetSizePx } from '../../../shared/pet-size.ts';
 import { makeWhisperBubble } from '../../bubble.ts';
 import { makeHermesAlertBubble } from '../../hermes-alert-bubble.ts';
-import { selectHermesAlert } from '../../../shared/hermes-alerts.ts';
+import { selectHermesAlerts } from '../../../shared/hermes-alerts.ts';
 import { makeTodoBubble } from '../../todo-bubble.ts';
 import { petBridge } from '../../settings.ts';
 import { createMenuActions, type MenuActions } from '../menu-actions.ts';
@@ -126,13 +126,11 @@ export function createCardRuntime(rt: PetRuntime) {
     // 各气泡的单槽：显隐、停留计时与优先级都在 bubble-slots，这里只喂视图输入。
     const bubbles = useBubbleSlots({
       assetRoot: cfg.assetRoot,
-      hermesAlert: selectHermesAlert(
+      hermesAlerts: selectHermesAlerts(
         props.hermesAlerts,
         cfg.id,
         hermesFrozen || (lock?.locked === true && lock.expiresAt > Date.now()),
       ),
-      hermesStale: props.hermesAlerts?.stale ?? false,
-      hermesCount: props.hermesAlerts?.alerts.length ?? 0,
       workStatusEnabled: cfg.workStatusEnabled,
       workTerminal: workStatus?.state === 'success' || workStatus?.state === 'error',
       workSessionId: workStatus?.sessionId ?? null,
