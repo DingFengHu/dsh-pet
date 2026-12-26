@@ -7,7 +7,39 @@
  */
 'use strict';
 
+// index.html 的不透明度过渡为 180ms。保留淡出帧并留出调度余量，再归还旧解码器。
+const VIDEO_RETIRE_MS = 320;
+
+function unloadPetVideo(video) {
+  video.onended = null;
+  video.onerror = null;
+  video.autoplay = false;
+  if (!video.hasAttribute('src')) return;
+  video.pause();
+  video.removeAttribute('src');
+  video.load(); // 只 pause 仍会保留媒体源和解码缓冲。src='' 还可能请求当前页面。
+}
+
 Object.assign(PetSprite.prototype, {
+  cancelVideoRetirement() {
+    if (this.retireTimer == null) return;
+    window.clearTimeout(this.retireTimer);
+    this.retireTimer = null;
+  },
+
+  disposePlayback() {
+    this.cancelVideoRetirement();
+    this.gen++;
+    this.pending?.cleanup();
+    const loading = this.pending?.playbackId;
+    this.pending = null;
+    if (loading) this.reportPlayback(loading, 'cancelled', 'superseded');
+    if (this.playback && this.playback !== loading) this.reportPlayback(this.playback, 'cancelled', 'superseded');
+    this.playback = null;
+    unloadPetVideo(this.videoA);
+    unloadPetVideo(this.videoB);
+  },
+
   switchTo(next, nextOnce, requestedId, url) {
     if (!next) return;
     // 「当前在播哪一段」只在这里写：ended 分流、回空闲补丁、随机链避重都读它。
@@ -28,12 +60,14 @@ Object.assign(PetSprite.prototype, {
     }
     if (pending) {
       pending.cleanup();
+      if (pending.move === this.pendingMove) this.pendingMove = null;
       if (pending.playbackId) this.reportPlayback(pending.playbackId, 'cancelled', 'superseded');
     }
     const el = this.front === 0 ? this.videoB : this.videoA;
     if (!el) return;
+    this.cancelVideoRetirement(); // 淡出期间再次切换，需要复用上一段的节点
     const gen = ++this.gen;
-    this.pending = { anim: next, once: nextOnce, gen, playbackId: requestedId };
+    this.pending = { anim: next, once: nextOnce, gen, playbackId: requestedId, move: this.pendingMove };
     // 素材地址两条路：url 形态直接用第三方给的完整地址（宿主已把 scheme 卡在 http/https，
     // 不经 bridge、也不拼 BASE）；name 形态按「素材根 + 名字」拼。
     el.src = url || this.assetBase + encodeURIComponent(next) + (S.ANIMATION_EXT || '.webm');
@@ -48,7 +82,9 @@ Object.assign(PetSprite.prototype, {
       if (!this.pending || this.pending.gen !== gen) return;
       const { playbackId } = this.pending;
       this.pending.cleanup();
+      if (this.pending.move === this.pendingMove) this.pendingMove = null;
       this.pending = null;
+      unloadPetVideo(el);
       console.warn('[dsh-pet] 素材加载失败 pet=' + this.pet.id + ' anim=' + next + '：' + why + '（已释放本次切换）');
       // 播放回执：这一段没能播起来 → 如实回 failed（而不是让调用方干等到 timeout）
       if (playbackId) {
@@ -69,6 +105,15 @@ Object.assign(PetSprite.prototype, {
         old.classList.remove('is-front');
         old.onended = null;
         old.pause();
+        // 漫游逐帧读取旧视频的 currentTime。归零前只停这条驱动，不能取消新的位置指令。
+        if (this.moveRef != null) this.stopMoveDrive();
+        if (old.hasAttribute('src')) {
+          this.retireTimer = window.setTimeout(() => {
+            if (this.gen !== gen) return;
+            this.retireTimer = null;
+            unloadPetVideo(old);
+          }, VIDEO_RETIRE_MS);
+        }
         // 被换下去的那一段若属第三方点播且没播完 → 如实回 cancelled（被新点播顶掉由宿主受理时标记，
         // 这里补的是点击/拖拽/碎碎念/余额/工作状态/空闲回收这类非点播打断）。
         if (this.playback && this.playback !== playbackId) {
@@ -84,12 +129,12 @@ Object.assign(PetSprite.prototype, {
       el.play()
         .then(() => {
           // 只有 play() 兑现才代表确实开始出画（loadeddata 只代表可解码）
-          if (playbackId) this.reportPlayback(playbackId, 'playing');
+          if (playbackId && this.playback === playbackId) this.reportPlayback(playbackId, 'playing');
         })
         .catch(() => {
           // 自动播放被拒 / 元素不可播：如实回 failed，不改播放控制
-          if (playbackId) {
-            if (this.playback === playbackId) this.playback = null;
+          if (playbackId && this.playback === playbackId) {
+            this.playback = null;
             this.reportPlayback(playbackId, 'failed', 'play-rejected');
           }
           if (deferred && gen === this.gen) {

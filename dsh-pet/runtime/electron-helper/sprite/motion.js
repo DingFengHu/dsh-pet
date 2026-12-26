@@ -57,13 +57,17 @@ Object.assign(PetSprite.prototype, {
     this.moveRef = requestAnimationFrame(step);
   },
 
-  stopMove() {
-    this.pendingMove = null;
+  stopMoveDrive() {
     this.moveToken++;
     if (this.moveRef !== null) {
       cancelAnimationFrame(this.moveRef);
       this.moveRef = null;
     }
+  },
+
+  stopMove() {
+    this.pendingMove = null;
+    this.stopMoveDrive();
     // 位置指令的弹簧也是自主移动：停走路时一并停掉，否则两套运动系统会同时改窗口位置。
     this.stopPosFollow();
   },

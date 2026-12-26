@@ -7,6 +7,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, open, rename, rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import {
   alertId,
   alertView,
@@ -71,7 +72,8 @@ export async function readBoundedJson(file: string): Promise<unknown> {
 export function createHermesAlerts(options: HermesAlertsOptions) {
   let disk: HermesDisk | undefined;
   let queue: Promise<void> = Promise.resolve();
-  let lastJson = '';
+  // 和 PollStateStore 共用已发布的只读视图，不再常驻一份包含所有正文的 JSON。
+  let lastView: unknown;
   let stale = true;
   let error: string | undefined;
   let stopped = false;
@@ -87,9 +89,11 @@ export function createHermesAlerts(options: HermesAlertsOptions) {
       stale,
       ...(error ? { error } : {}),
     };
-    const json = JSON.stringify(view);
-    if (json === lastJson) return;
-    lastJson = json;
+    if (isDeepStrictEqual(view, lastView)) return;
+    // 视图除 alerts 外均为标量，每条 alert 也只有标量。仅在真正发布时冻结。
+    for (const alert of view.alerts) Object.freeze(alert);
+    Object.freeze(view.alerts);
+    lastView = Object.freeze(view);
     options.state.writeSection('hermesAlerts', view);
   };
   const fail = (code: string): void => {
@@ -133,8 +137,9 @@ export function createHermesAlerts(options: HermesAlertsOptions) {
     }
   };
   const commit = async (next: HermesDisk): Promise<void> => {
-    const json = JSON.stringify(next);
-    if (json !== JSON.stringify(disk)) await persist(next, json + '\n');
+    // 可选字段在构造时缺省即省略，磁盘读回也是同一形状。未变时跳过两次全量序列化。
+    if (isDeepStrictEqual(next, disk)) return;
+    await persist(next, JSON.stringify(next) + '\n');
     disk = next;
   };
   return {

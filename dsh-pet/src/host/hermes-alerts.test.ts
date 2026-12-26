@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { createHermesAlerts } from './hermes-alerts.ts';
 import { PollStateStore } from './state.ts';
 import { handleHermesRoutes } from './routes/hermes.ts';
-import { makeAlertId, snapshotSchema } from './hermes-policy.ts';
+import { makeAlertId, pendingSchema, snapshotSchema } from './hermes-policy.ts';
 import type { PetRouteDeps } from './routes/types.ts';
 
 const snapshot = (extra: Record<string, unknown> = {}) => ({
@@ -27,6 +27,7 @@ const job = (at: string, status = 'error') => ({
 });
 const view = (state: PollStateStore) =>
   state.read().sections.hermesAlerts.data as {
+    petId: string;
     alerts: { id: string; title: string; message: string; url?: string; historyRemaining?: number }[];
     stale: boolean;
     error?: string;
@@ -39,6 +40,71 @@ async function fixture() {
   await alerts.initialize();
   return { dir, file, state, alerts };
 }
+
+test('重复快照复用不可变视图，不序列化整份磁盘状态和提醒，视图与持久化独立判重', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-hermes-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const state = new PollStateStore();
+  let target = 'main';
+  let writes = 0;
+  const alerts = createHermesAlerts({
+    file: join(dir, 'test.json'),
+    state,
+    petId: () => target,
+    persist: async () => {
+      writes++;
+    },
+  });
+  const decision = { ...snapshot().decisions[0], sessionId: 'no/deep/link' };
+  const same = snapshot({ decisions: [decision] });
+  await alerts.accept(same);
+  const first = view(state);
+  assert.equal('url' in first.alerts[0], false);
+  const encode = t.mock.method(JSON, 'stringify');
+  await alerts.accept(snapshot({ decisions: [{ ...decision, title: undefined, text: undefined }] }));
+  await alerts.accept(same);
+  alerts.refreshTarget();
+  encode.mock.restore();
+  // 生成单条 id 时仍可序列化短数组，禁止为判重而复制整份正文。
+  const serialized = encode.mock.calls.map((call) => call.arguments[0]);
+  assert.ok(
+    !serialized.some((value) => value && typeof value === 'object' && ('alerts' in value || 'pending' in value)),
+  );
+  assert.equal(view(state), first);
+  assert.equal(writes, 1);
+  assert.ok(Object.isFrozen(first) && Object.isFrozen(first.alerts) && Object.isFrozen(first.alerts[0]));
+  await alerts.accept({ ...same, profiles: [...same.profiles, { name: 'extra', available: true }] });
+  assert.equal(view(state), first, '仅新增磁盘基线不重发');
+  assert.equal(writes, 2);
+  target = 'other';
+  alerts.refreshTarget();
+  assert.equal(view(state).petId, 'other');
+  alerts.offline();
+  const offline = view(state);
+  alerts.offline();
+  assert.equal(view(state), offline);
+  await alerts.accept(same);
+  assert.equal(view(state).stale, false);
+  assert.equal('error' in view(state), false);
+  assert.equal(writes, 2, '切换接收者、离线和恢复不改磁盘');
+});
+
+test('旧提醒按 kind 验证全部类型，不允许跨类型字段或未知类型', () => {
+  for (const kind of ['decision', 'cron', 'huniu', 'claude', 'claude-fail', 'dsh', 'dsh-fail', 'win-fail'] as const) {
+    const internal = kind === 'decision' || kind === 'cron';
+    const item = {
+      id: makeAlertId(kind, ['test']),
+      profile: 'default',
+      kind,
+      title: kind === 'huniu' ? '虎妞' : '示例',
+      message: '测试',
+      ...(internal ? { sessionId: 'session' } : { at: 1 }),
+    };
+    assert.deepEqual(pendingSchema.parse(item), item);
+    assert.equal(pendingSchema.safeParse({ ...item, ...(internal ? { at: 1 } : { sessionId: 's' }) }).success, false);
+    assert.equal(pendingSchema.safeParse({ ...item, kind: 'unknown' }).success, false);
+  }
+});
 
 test('重复快照不推进 counter，确认落盘后抑制旧 id，新请求仍提醒', async () => {
   const { dir, file, state, alerts } = await fixture();

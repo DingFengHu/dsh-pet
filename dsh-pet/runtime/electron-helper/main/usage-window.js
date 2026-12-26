@@ -17,6 +17,8 @@ const DEFAULT_H = 440;
 const GAP = 2;
 /** 尾巴瞄准鱼身的高度比例（从鱼身顶部算，约在脸部）。 */
 const AIM = 0.32;
+/** 短暂收起保留页面，持续隐藏才释放渲染进程。留足时间让已发起的审计请求完成。 */
+const IDLE_MS = 2 * 60_000;
 
 /**
  * 贴着鱼身摆放：优先放右侧，放不下放左侧；纵向让尾巴对准鱼脸，整体钳进工作区。
@@ -81,6 +83,19 @@ function createUsageWindow({
   let contentH = DEFAULT_H;
   /** 本次显示的摆放（内容高度变化时据此在工作区内重新钳位）。 */
   let placed = null;
+  let idleTimer = null;
+
+  function cancelRelease() {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+
+  function destroy() {
+    cancelRelease();
+    const w = win;
+    win = null;
+    if (w && !w.isDestroyed()) w.destroy();
+  }
 
   function currentZoom() {
     const z = Number(zoom());
@@ -95,7 +110,7 @@ function createUsageWindow({
    */
   function ensure(bounds) {
     if (win && !win.isDestroyed()) return win;
-    win = new BrowserWindow({
+    const w = new BrowserWindow({
       x: bounds.x,
       y: bounds.y,
       width: bounds.width,
@@ -120,43 +135,52 @@ function createUsageWindow({
         spellcheck: false,
       },
     });
-    win.setAlwaysOnTop(true, 'pop-up-menu');
-    win.webContents.on('did-finish-load', () => {
-      if (!win || win.isDestroyed()) return;
-      win.webContents.setZoomFactor(currentZoom());
+    win = w;
+    w.setAlwaysOnTop(true, 'pop-up-menu');
+    w.webContents.on('did-finish-load', () => {
+      if (win !== w || w.isDestroyed()) return;
+      w.webContents.setZoomFactor(currentZoom());
       applyPlace();
     });
     // 小票高度上报：title 形如 usage:<CSS 高度>，拦下来收紧窗口，不让它真的改标题
-    win.on('page-title-updated', (event, title) => {
+    w.on('page-title-updated', (event, title) => {
+      if (win !== w) return;
       const m = titleRe.exec(String(title));
       if (!m) return;
       event.preventDefault();
       contentH = Math.max(160, Math.min(2000, Number(m[1])));
       fitHeight();
     });
-    win.webContents.on('context-menu', (event) => event.preventDefault());
+    w.webContents.on('context-menu', (event) => event.preventDefault());
     // 页面里只有本机数据请求；任何导航或新窗口一律拒绝。
-    win.webContents.on('will-navigate', (event) => event.preventDefault());
-    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    win.webContents.on('before-input-event', (event, input) => {
-      if (input.type === 'keyDown' && input.key === 'Escape') {
+    w.webContents.on('will-navigate', (event) => event.preventDefault());
+    w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    w.webContents.on('before-input-event', (event, input) => {
+      if (win === w && input.type === 'keyDown' && input.key === 'Escape') {
         event.preventDefault();
         hide();
       }
     });
-    win.on('blur', () => {
-      if (win && !win.isDestroyed() && win.isVisible()) {
+    w.on('blur', () => {
+      if (win === w && !w.isDestroyed() && w.isVisible()) {
         hiddenByBlurAt = Date.now();
         hide();
       }
     });
-    win.on('closed', () => {
+    w.on('closed', () => {
+      if (win !== w) return;
+      cancelRelease();
       win = null;
     });
-    win.loadFile(path.join(helperDir, page), { query: { api: apiUrl } }).catch((error) => {
-      console.error(`[dsh-pet-desktop-helper] ${name} load failed:`, error && error.message);
+    w.webContents.on('render-process-gone', () => {
+      if (win === w) destroy();
     });
-    return win;
+    w.loadFile(path.join(helperDir, page), { query: { api: apiUrl } }).catch((error) => {
+      if (win !== w) return;
+      console.error(`[dsh-pet-desktop-helper] ${name} load failed:`, error && error.message);
+      destroy();
+    });
+    return w;
   }
 
   /** 把尾巴朝向与位置告诉页面。 */
@@ -187,8 +211,13 @@ function createUsageWindow({
 
   function hide() {
     if (!win || win.isDestroyed() || !win.isVisible()) return;
-    win.webContents.executeJavaScript('window.__usageHidden && window.__usageHidden()').catch(() => undefined);
-    win.hide();
+    const w = win;
+    w.webContents.executeJavaScript('window.__usageHidden && window.__usageHidden()').catch(() => undefined);
+    w.hide();
+    idleTimer = setTimeout(() => {
+      if (win === w && !w.isDestroyed() && !w.isVisible()) destroy();
+    }, IDLE_MS);
+    idleTimer.unref();
     console.log(`[dsh-pet-desktop-helper] ${name} hidden`);
   }
 
@@ -198,6 +227,7 @@ function createUsageWindow({
    * @param body - 鱼身屏幕矩形（物理像素），缺失时用光标点。
    */
   function show(body) {
+    cancelRelease();
     const cursor = screen.getCursorScreenPoint();
     const anchor = body || { x: cursor.x, y: cursor.y, width: 1, height: 1 };
     const area = screen.getDisplayNearestPoint({
@@ -206,10 +236,7 @@ function createUsageWindow({
     }).workArea;
     const z = currentZoom();
     // 宽度随缩放变了（换屏 / 改 DPI）就重建：透明窗口首帧前不能改尺寸
-    if (win && !win.isDestroyed() && win.getBounds().width !== Math.round(width * z)) {
-      win.destroy();
-      win = null;
-    }
+    if (win && !win.isDestroyed() && win.getBounds().width !== Math.round(width * z)) destroy();
     const existing = !!(win && !win.isDestroyed());
     placed = placePanel(anchor, area, { width: Math.round(width * z), height: Math.round(contentH * z) }, z);
     const w = ensure(placed);
@@ -222,8 +249,9 @@ function createUsageWindow({
     console.log(
       `[dsh-pet-desktop-helper] ${name} shown ${placed.width}x${placed.height}@${placed.x},${placed.y} side=${placed.side} zoom=${z}`,
     );
-    // 页面据此立即刷新一次（隐藏期间不轮询）
-    w.webContents.executeJavaScript('window.__usageShown && window.__usageShown()').catch(() => undefined);
+    // 两页首次加载都会自行读取一次；只有复用隐藏窗口时才需要恢复轮询并刷新。
+    if (existing)
+      w.webContents.executeJavaScript('window.__usageShown && window.__usageShown()').catch(() => undefined);
   }
 
   return {
@@ -241,10 +269,7 @@ function createUsageWindow({
       show(body);
     },
     hide,
-    destroy() {
-      if (win && !win.isDestroyed()) win.destroy();
-      win = null;
-    },
+    destroy,
   };
 }
 

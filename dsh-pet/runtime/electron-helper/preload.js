@@ -95,13 +95,21 @@ contextBridge.exposeInMainWorld('petBridge', {
     ipcRenderer.send('pet:report-flight', state);
   },
   onFlightStates(cb) {
-    ipcRenderer.on('pet:flight-states', (e, states) => cb(states));
+    const listener = (e, states) => cb(states);
+    ipcRenderer.on('pet:flight-states', listener);
+    return () => {
+      ipcRenderer.removeListener('pet:flight-states', listener);
+    };
   },
   reportCollide(targetId, vx, vy) {
     ipcRenderer.send('pet:collide-result', { targetId, vx, vy });
   },
   onPetHit(cb) {
-    ipcRenderer.on('pet:hit', (e, payload) => cb(payload));
+    const listener = (e, payload) => cb(payload);
+    ipcRenderer.on('pet:hit', listener);
+    return () => {
+      ipcRenderer.removeListener('pet:hit', listener);
+    };
   },
   // 显示器热更新：分辨率/缩放变化、插拔屏、旋转后主进程重算并推来桌面几何（屏幕坐标），
   // 渲染端就地重挂视口与边界。

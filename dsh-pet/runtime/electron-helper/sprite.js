@@ -125,6 +125,8 @@ class PetSprite {
     this.stopDragFollow();
     this.stopSquash();
     this.stopMove();
+    if (this.lockTimer != null) window.clearTimeout(this.lockTimer);
+    this.disposePlayback();
     if (this.screenFitTimer != null) window.clearTimeout(this.screenFitTimer);
     if (this.poseTimer != null) window.clearTimeout(this.poseTimer);
     this.el.remove();
