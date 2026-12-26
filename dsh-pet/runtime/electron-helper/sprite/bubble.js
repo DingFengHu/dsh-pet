@@ -213,14 +213,12 @@ Object.assign(PetSprite.prototype, {
     this.bubble.innerHTML = '';
     if (slot === 'work') {
       const line = document.createElement('div');
-      line.className = 'pet-bub-row';
       line.textContent = this.workText;
       this.bubble.appendChild(line);
     } else if (slot === 'whisper') {
       // 配图（shared 生成的 <img> + 共用样式）：先看图再读话
       if (whisperImg) this.bubble.appendChild(whisperImg);
       const line = document.createElement('div');
-      line.className = 'pet-bub-row';
       line.textContent = this.whisperView[0]?.text ?? '';
       this.bubble.appendChild(line);
       // 语音状态角标：idle 时什么都不加；failed 用静音喇叭，表示这句没念出来

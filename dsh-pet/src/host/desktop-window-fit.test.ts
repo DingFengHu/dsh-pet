@@ -169,6 +169,13 @@ describe('sprite/window-fit.js —— 窗口落位接线', () => {
       ],
       '命中区与碰撞站场都读这一份，次序错了只会表现成点不中/撞不上',
     );
+    // 飞行和落定都随位置捎带速度，窗口矩形不变也要清掉上一帧的速度。
+    sprite.throwState = { vx: -320, vy: 240 };
+    sprite.reportWindow(fit);
+    sprite.throwState = null;
+    sprite.reportWindow(fit);
+    assert.deepEqual(sent[1].slice(8, 10), [-320, 240]);
+    assert.deepEqual(sent[2].slice(8, 10), [0, 0]);
     delete win.petBridge;
   });
 

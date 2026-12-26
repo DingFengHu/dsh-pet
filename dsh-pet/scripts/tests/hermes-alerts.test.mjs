@@ -279,6 +279,62 @@ async function native(t) {
   return app;
 }
 
+test('桌宠画布与窗口对齐，滤镜 SVG 不占一行', async (t) => {
+  const page = await browser.newPage({ javaScriptEnabled: false });
+  t.after(() => page.close());
+  await page.setContent(nativeFile('index.html'));
+  const { width, height } = page.viewportSize();
+  assert.deepEqual(await page.locator('#root').boundingBox(), { x: 0, y: 0, width, height });
+});
+
+test('桌宠菜单悬停普通项收起整条子菜单，保留主菜单并能再次展开', async (t) => {
+  const { page } = await open(t, snapshot([]));
+  await page.evaluate(() => {
+    const style = document.createElement('style');
+    style.textContent = S.MENU_CSS;
+    document.head.appendChild(style);
+    S.mountContextMenu({
+      tree: [{ label: '动作', children: [{ label: '待机', children: [{ label: '游泳' }] }] }, { label: '重载配置' }],
+      x: 10,
+      y: 10,
+      onAction() {},
+    });
+  });
+  const columns = page.locator('.dsh-pet-menu-column:visible');
+  await page.getByText('动作', { exact: true }).hover();
+  await page.getByText('待机', { exact: true }).hover();
+  assert.equal(await columns.count(), 3);
+  await page.getByText('重载配置', { exact: true }).hover();
+  assert.equal(await columns.count(), 1);
+  await page.getByText('动作', { exact: true }).hover();
+  assert.equal(await columns.count(), 2);
+});
+
+test('桌宠工作和说话气泡内的连续长文本折行且不截断', async (t) => {
+  const { page } = await native(t);
+  const text = 'https://example.org/' + 'a'.repeat(80);
+  for (const slot of ['work', 'whisper']) {
+    const result = await page.evaluate(
+      ({ slot, text }) => {
+        const sprite = window.nativeSprite;
+        sprite.workOn = slot === 'work';
+        sprite.workText = text;
+        sprite.whisperOn = slot === 'whisper';
+        sprite.whisperView = [{ text }];
+        sprite.renderBubble();
+        const line = sprite.bubble.firstElementChild;
+        return {
+          text: line.textContent,
+          wraps: line.clientHeight > parseFloat(getComputedStyle(line).lineHeight),
+          fits: line.scrollWidth <= line.clientWidth,
+        };
+      },
+      { slot, text },
+    );
+    assert.deepEqual(result, { text, wraps: true, fits: true }, slot);
+  }
+});
+
 test('原生首拉、输入 busy/矩形和两按钮事件路径，pending 防重复，失败保留提醒', async (t) => {
   const app = await native(t);
   await app.page.route('**/native-state*', (route) => route.fulfill({ json: state(snapshot()) }));

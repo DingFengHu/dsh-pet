@@ -90,10 +90,7 @@ contextBridge.exposeInMainWorld('petBridge', {
       height: Number(r.height),
     });
   },
-  // 宠物间碰撞（跨窗 broker）：飞行方上报状态，主进程汇聚广播；被撞方收 pet:hit 后按新初速抛出。
-  reportFlight(state) {
-    ipcRenderer.send('pet:report-flight', state);
-  },
+  // 位置和速度随 setBounds 上报。主进程向多窗广播，被撞方收 pet:hit 后按新初速抛出。
   onFlightStates(cb) {
     const listener = (e, states) => cb(states);
     ipcRenderer.on('pet:flight-states', listener);
@@ -117,7 +114,18 @@ contextBridge.exposeInMainWorld('petBridge', {
     ipcRenderer.on('pet:displays', (e, geo) => cb(geo));
   },
   onWindowHidden(cb) {
-    ipcRenderer.on('pet:window-hidden', (e, hidden) => cb(hidden === true));
+    const listener = (e, hidden) => cb(hidden === true);
+    ipcRenderer.on('pet:window-hidden', listener);
+    return () => {
+      ipcRenderer.removeListener('pet:window-hidden', listener);
+    };
+  },
+  onPointerLeft(cb) {
+    const listener = () => cb();
+    ipcRenderer.on('pet:pointer-left', listener);
+    return () => {
+      ipcRenderer.removeListener('pet:pointer-left', listener);
+    };
   },
   // 召回（托盘「位置复原」/ 再次双击图标）：主进程已显示并置顶窗口，渲染端回到初始位置。
   onGoHome(cb) {
