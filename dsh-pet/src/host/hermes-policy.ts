@@ -108,7 +108,11 @@ const externalPendingSchema = z
   })
   .strict();
 /** Host 内部持久化提醒，比共享 UI 契约多带 profile 与 kind。 */
-export const pendingSchema = z.union([hermesPendingSchema, huniuPendingSchema, externalPendingSchema]);
+export const pendingSchema = z.discriminatedUnion('kind', [
+  hermesPendingSchema,
+  huniuPendingSchema,
+  externalPendingSchema,
+]);
 /** 包括首次接入时建立的 cron 基线，不自动淘汰任何旧确认。 */
 export const HERMES_HISTORY_LIMIT = 2048;
 /** 自有状态严格验证，不覆盖损坏文件。 */

@@ -242,7 +242,12 @@ test('隐藏期间新点播加载失败，显示发生在失败前后都只恢�
       front: 0,
       idleDeferred: true,
       dragState: { active: false },
-      videoB: Object.assign(new EventTarget(), { load() {} }),
+      videoB: Object.assign(new EventTarget(), {
+        load() {},
+        pause() {},
+        hasAttribute: () => true,
+        removeAttribute() {},
+      }),
       playIdle() {
         resumed++;
       },
@@ -273,9 +278,15 @@ for (const outcome of ['ended', 'decode-error', 'play-rejected', 'asset-load']) 
         readyState: 0,
         classList: { add() {}, remove() {} },
         style: {},
+        hasAttribute() {
+          return 'src' in this;
+        },
+        removeAttribute() {
+          Reflect.deleteProperty(this, 'src');
+        },
         pause() {},
         load() {
-          loads++;
+          if ('src' in this) loads++;
         },
         async play() {
           plays++;

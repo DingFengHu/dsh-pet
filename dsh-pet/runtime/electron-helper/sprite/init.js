@@ -220,7 +220,7 @@ Object.assign(PetSprite.prototype, {
 
   /**
    * 宠物间碰撞（跨窗 broker）：订阅其它宠物状态广播 + 「被撞」事件 → onDeskHit。
-   * 退订由窗口销毁自然回收（webContents 销毁后 ipc 事件不再派发），无需显式取消。
+   * 启动重试时窗口可能复用。按实例退订，避免 IPC 继续持有旧桌宠和视频节点。
    */
   subscribeCollision() {
     this.others = {}; // petId -> {x,y,vx,vy,size,bottomPad}（其它宠物的最新状态，来自主进程广播）
@@ -228,7 +228,7 @@ Object.assign(PetSprite.prototype, {
     this.pressScoreFired = false; // 按下瞬间已触发过积分（pointerdown 即触发；click 据此不重复弹，同浏览器）
     this.lastFlightReport = 0;
     if (window.petBridge && window.petBridge.onFlightStates) {
-      window.petBridge.onFlightStates((states) => {
+      const offStates = window.petBridge.onFlightStates((states) => {
         if (!states || typeof states !== 'object') return;
         const next = {};
         for (const pid of Object.keys(states)) {
@@ -246,11 +246,19 @@ Object.assign(PetSprite.prototype, {
         }
         this.others = next;
       });
-      window.petBridge.onPetHit((payload) => {
+      const offHit = window.petBridge.onPetHit((payload) => {
         const vx = Number(payload && payload.vx);
         const vy = Number(payload && payload.vy);
         if (Number.isFinite(vx) && Number.isFinite(vy)) this.onDeskHit(toLocal(vx), toLocal(vy));
       });
+      this.ac.signal.addEventListener(
+        'abort',
+        () => {
+          offStates?.();
+          offHit?.();
+        },
+        { once: true },
+      );
     }
   },
 });
