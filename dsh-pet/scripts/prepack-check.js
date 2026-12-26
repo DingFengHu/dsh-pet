@@ -66,7 +66,8 @@ const required = [
   'runtime/electron-helper/main/dpi.js', // 桌面模式 DPI 与指针（main.js require，缺了启动即崩）
   'runtime/electron-helper/main/bridge.js', // 桌面模式与宿主通道（同上）
   'runtime/electron-helper/main/tray.js', // 桌面模式托盘（同上）
-  'runtime/electron-helper/main/windows.js', // 桌面模式窗口与两条实时泵（同上）
+  'runtime/electron-helper/main/windows.js', // 桌面模式窗口
+  'runtime/electron-helper/main/window-input.js', // 多窗口共享指针采样与穿透判定
   'runtime/electron-helper/main/ipc.js', // 桌面模式 ipc 处理器（同上）
   'runtime/electron-helper/main/displays.js', // 桌面模式显示器热更新（同上）
   'runtime/electron-helper/main/user-data.js', // 桌面模式 userData 回退决策（main.js require，缺了会启动即崩）

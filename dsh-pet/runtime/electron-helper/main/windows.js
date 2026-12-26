@@ -1,18 +1,14 @@
 'use strict';
 /**
- * 桌面宠物窗口：建窗、整窗穿透镜像、宠物状态广播、任务栏保持、两条实时泵。
+ * 桌面宠物窗口：建窗、宠物状态广播、任务栏保持、置顶看门狗。
  *
- * 窗口表与按窗口索引的几张表都由本模块独占（`state` 只给同进程的装配根与 ipc 用，不是对外接口）。
- * 两条泵的生命周期跟着窗口：建窗起跑，`closed` 时停止并清句柄——泵自己不清，因为同一窗口上还有别的清理。
+ * 窗口创建、显隐与销毁时同步 window-input；state 只给同进程的装配根与 IPC 用。
  * @module dsh-pet/runtime/electron-helper/main/windows
  */
 const path = require('node:path');
-const { pointerZone, decideWindowIgnore } = require('../pointer-target.js');
+const { createWindowInput } = require('./window-input.js');
 const { TOPMOST_WATCHDOG_ENABLED, TOPMOST_WATCHDOG_TICK_MS } = require('../topmost-watchdog.js');
 const { TASKBAR_WATCHDOG_TICK_MS, shouldRunTaskbarWatchdog } = require('../taskbar-watchdog.js');
-
-/** 兜底通道的光标轮询间隔（ms）。 */
-const POINTER_POLL_MS = 60;
 
 /**
  * 造窗口能力。
@@ -46,20 +42,9 @@ function createWindows({
   const windows = new Map();
   /** win.id -> 上一次请求的内容区矩形（"x,y,w,h"）：pet:set-bounds 的去重基准 */
   const lastRequestedBounds = new Map();
-  /** win.id -> 渲染端上报的窗口余量 `{ l, t }`：上边距按气泡加高后余量不再四边相等，命中区不能按宽反推 */
-  const winMargins = new Map();
-  /** 每窗口当前穿透状态的镜像（Electron 没有取值 API）：所有翻转都经 setWindowIgnore */
-  const windowIgnore = new Map();
-  /** 每窗口「渲染端正拿着鼠标输入」标记，由渲染端经 pet:input-busy 上报 */
-  const inputBusy = new Map();
-  /** 新渲染端把菜单/聊天框局部矩形单独上报，避免忙碌态下整窗透明余量吞点击 */
-  const inputRegions = new Map();
-  /** 每窗口「光标停在余量区且非 busy」的连续时长（ms）：到点由兜底通道强制恢复穿透 */
-  const offBodyMs = new Map();
+  const input = createWindowInput(dpi);
   /** 宠物间碰撞 broker 状态：petId -> { x, y, vx, vy, size, bottomPad } */
   const petStates = new Map();
-  /** 冒烟期间暂停兜底泵：它按真实光标翻转，会干扰冒烟对渲染端通道的断言 */
-  let pointerFallbackPaused = false;
 
   /** 把当前全量宠物状态广播给所有窗口（碰撞检测的共享站场）。 */
   function broadcastPetStates() {
@@ -77,12 +62,6 @@ function createWindows({
     const prev = petStates.get(petId) || { x: 0, y: 0, vx: 0, vy: 0, size: 0, bottomPad: 0 };
     petStates.set(petId, Object.assign({}, prev, partial));
     broadcastPetStates();
-  }
-
-  /** 翻转整窗穿透的唯一出口：状态与镜像永远一起更新（穿透期间保留 forward）。 */
-  function setWindowIgnore(win, ignore) {
-    win.setIgnoreMouseEvents(ignore, { forward: true });
-    windowIgnore.set(win.id, ignore);
   }
 
   /** 桌面几何：逐屏工作区、外接矩形、主屏下标；边界判定必须走 areas 的并集而不是 hull。 */
@@ -146,27 +125,32 @@ function createWindows({
     taskbarWatchdogTimer = null;
   }
 
-  /** 穿透兜底泵：正规翻转链路只有 forward 鼠标钩子，它在 Windows 上可能静默失效。 */
-  function startPointerFallback(win) {
-    const pointerTimer = setInterval(() => {
-      if (pointerFallbackPaused || win.isDestroyed()) return;
-      const bounds = win.getBounds();
-      if (bounds.width < 8 || bounds.height < 8) return; // 尺寸还没落定（首帧上报前）
-      const ignoring = windowIgnore.get(win.id) !== false;
-      const busy = inputBusy.get(win.id) === true;
-      const point = dpi.currentPointer();
-      const margin = winMargins.get(win.id);
-      const zone = pointerZone(bounds, point, margin);
-      const nextMs = !busy && zone === 'margin' ? (offBodyMs.get(win.id) ?? 0) + POINTER_POLL_MS : 0;
-      offBodyMs.set(win.id, nextMs);
-      const next = decideWindowIgnore(bounds, point, ignoring, busy, nextMs, inputRegions.get(win.id), margin);
-      if (next !== ignoring) setWindowIgnore(win, next);
-    }, POINTER_POLL_MS);
-    return () => clearInterval(pointerTimer);
+  // 页面禁用了后台节流，不能靠 document.hidden 判断托盘隐藏。
+  function setVisible(win, visible) {
+    if (win.isDestroyed()) return;
+    if (visible) input.show(win);
+    else input.hide(win);
+    if (!win.webContents.isDestroyed() && !win.webContents.isCrashed()) {
+      win.webContents.send('pet:window-hidden', !visible);
+    }
+  }
+
+  /** 召回或唤醒时按实际可见性校正一次，防止错过 show/hide 后失去交互。 */
+  function syncInput() {
+    for (const win of windows.values()) {
+      if (win.isDestroyed()) continue;
+      setVisible(win, win.isVisible());
+    }
+  }
+
+  function resume() {
+    syncInput();
+    for (const win of windows.values()) keepOffTaskbar(win);
   }
 
   /** 置顶看门狗：WS_EX_TOPMOST 位还在不代表真的在置顶带，低频重钉一次（总开关见 TOPMOST_WATCHDOG_ENABLED）。 */
   function startTopmostWatchdog(win) {
+    if (!TOPMOST_WATCHDOG_ENABLED) return;
     let lastTopmostAssertMs = Date.now();
     const topmostTimer = setInterval(() => {
       const nowMs = Date.now();
@@ -176,7 +160,7 @@ function createWindows({
           lastAssertMs: lastTopmostAssertMs,
           destroyed: win.isDestroyed(),
           visible: win.isVisible(),
-          paused: pointerFallbackPaused,
+          paused: input.pointerFallbackPaused,
         },
         TOPMOST_WATCHDOG_ENABLED,
       );
@@ -229,34 +213,44 @@ function createWindows({
     win.webContents.on('context-menu', (event) => event.preventDefault());
     // 页面级缩放与渲染端 CONFIG.scale 同源；show:false 的窗口 zoomFactor 不生效，须加载后设置
     win.webContents.on('did-finish-load', () => win.webContents.setZoomFactor(scale));
-    setWindowIgnore(win, true);
-    win.on('show', () => keepOffTaskbar(win));
+    input.setWindowIgnore(win, true);
+    let hasShown = false;
+    const onShown = () => {
+      hasShown = true;
+      setVisible(win, true);
+      keepOffTaskbar(win);
+    };
+    // 即使窗口管理器漏发 show，也可在窗口已经可见时接管输入；未显示成功则留给加载兜底。
+    const checkFirstShow = () => {
+      if (!hasShown && !win.isDestroyed() && win.isVisible()) onShown();
+    };
+    win.on('show', onShown);
+    win.on('hide', () => setVisible(win, false));
     win.once('ready-to-show', () => {
+      if (hasShown || win.isDestroyed()) return;
       keepOffTaskbar(win);
       win.showInactive();
+      checkFirstShow();
     });
     // 兜底显示：paintWhenInitiallyHidden:false 时可能不产出首帧，ready-to-show 永不触发
     win.webContents.once('did-finish-load', () => {
       setTimeout(() => {
+        if (hasShown) return; // 首帧已显示后用户又主动隐藏，不能再被兜底拉起
         if (!win.isDestroyed() && !win.isVisible()) win.showInactive();
+        checkFirstShow();
       }, 400);
     });
-    const stopPointerFallback = startPointerFallback(win);
     const stopTopmostWatchdog = startTopmostWatchdog(win);
     win.on('closed', () => {
-      stopPointerFallback();
-      stopTopmostWatchdog();
+      input.remove(win);
+      stopTopmostWatchdog?.();
       // 重建后旧窗的延迟 closed 不能清掉同 ID 的新窗或其碰撞状态。
       if (windows.get(pet.id) === win) {
         windows.delete(pet.id);
+        if (!windows.size) stopTaskbarWatchdog();
         if (petStates.delete(pet.id)) broadcastPetStates();
       }
       lastRequestedBounds.delete(win.id);
-      winMargins.delete(win.id);
-      windowIgnore.delete(win.id);
-      inputBusy.delete(win.id);
-      inputRegions.delete(win.id);
-      offBodyMs.delete(win.id);
     });
     win.loadFile(path.join(helperDir, 'index.html'), { query: windowQuery(pet, geo, scale) }).catch((error) => {
       console.error(`[dsh-pet-desktop-helper] page load failed (${pet.id}):`, error);
@@ -313,7 +307,9 @@ function createWindows({
   function closeAllPetWindows() {
     // 整批关闭时无需逐只向即将销毁的窗口广播。
     petStates.clear();
+    stopTaskbarWatchdog();
     for (const win of windows.values()) {
+      input.hide(win);
       try {
         win.destroy();
       } catch (e) {
@@ -324,18 +320,18 @@ function createWindows({
   }
 
   return {
-    state: { windows, lastRequestedBounds, winMargins, windowIgnore, inputBusy, inputRegions, offBodyMs, petStates },
+    state: { windows, lastRequestedBounds, petStates, ...input.state },
     create: createPetWindows,
     closeAll: closeAllPetWindows,
     geometry: deskGeometry,
-    setWindowIgnore,
+    setWindowIgnore: input.setWindowIgnore,
     updatePetState,
     broadcastPetStates,
     keepOffTaskbar,
     stopTaskbarWatchdog,
-    setPointerFallbackPaused: (paused) => {
-      pointerFallbackPaused = paused;
-    },
+    resume,
+    syncInput,
+    setPointerFallbackPaused: input.setPointerFallbackPaused,
   };
 }
 

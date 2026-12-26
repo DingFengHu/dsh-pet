@@ -12,6 +12,7 @@ import {
   alertView,
   diskSchema,
   foldSnapshot,
+  HERMES_HISTORY_LIMIT,
   HUNIU_TITLE,
   isExternalKind,
   type ExternalKind,
@@ -76,9 +77,13 @@ export function createHermesAlerts(options: HermesAlertsOptions) {
   let stopped = false;
   const publish = (): void => {
     if (stopped) return;
+    const historyRemaining = HERMES_HISTORY_LIMIT - (disk?.dismissed.length ?? 0);
     const view = {
       petId: options.petId(),
-      alerts: (disk?.pending ?? []).map(alertView),
+      alerts: (disk?.pending ?? []).map((entry) => {
+        const alert = alertView(entry);
+        return isExternalKind(entry.kind) ? alert : { ...alert, historyRemaining };
+      }),
       stale,
       ...(error ? { error } : {}),
     };
@@ -176,7 +181,7 @@ export function createHermesAlerts(options: HermesAlertsOptions) {
           if (!current) return false;
           // 外部提醒由生产者去重（工具调用 id / 任务状态切换），不占永久 dismissed 名额。
           const external = isExternalKind(current.kind);
-          if (!external && disk!.dismissed.length >= 2048 && !disk!.dismissed.includes(id))
+          if (!external && disk!.dismissed.length >= HERMES_HISTORY_LIMIT && !disk!.dismissed.includes(id))
             throw new HermesHistoryFullError('state-capacity-exceeded');
           await commit({
             ...disk!,

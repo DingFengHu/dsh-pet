@@ -11,6 +11,8 @@ export interface HermesAlert {
   readonly title: string;
   readonly message: string;
   readonly url?: string;
+  /** 只随需要永久确认的条目返回。外部提醒和旧版宿主没有此字段。 */
+  readonly historyRemaining?: number;
 }
 
 /** 宿主提供的当前快照，stale 时保留提醒但禁止确认。 */
@@ -53,7 +55,14 @@ export function readHermesAlerts(leaf: StateLeaf | undefined): HermesAlerts | nu
     )
       continue;
     ids.add(alert.id);
-    alerts.push({ id: alert.id, title: alert.title, message: alert.message, url: safeHermesUrl(alert.url) });
+    const left = alert.historyRemaining;
+    alerts.push({
+      id: alert.id,
+      title: alert.title,
+      message: alert.message,
+      url: safeHermesUrl(alert.url),
+      ...(typeof left === 'number' && Number.isSafeInteger(left) && left >= 0 ? { historyRemaining: left } : {}),
+    });
   }
   return {
     petId: snapshot.petId,

@@ -40,6 +40,13 @@ function acknowledge(baseUrl: string, id: string): Promise<AckResult> {
 /** 虎妞转发条目的宿主标题（与 host/hermes-policy.ts 的 HUNIU_TITLE 一致）。 */
 const HUNIU_TITLE = '虎妞';
 
+/** 只借用已有提醒的状态行，不加新提醒，也不进入朗读和复制的正文。 */
+function historyNotice(remaining: number | undefined): string {
+  if (remaining === undefined || remaining > 100) return '';
+  if (remaining === 0) return '确认记录已满，虎妞和 Hermes 暂不能确认。请联系维护者备份并扩容。';
+  return `确认记录仅剩 ${remaining} 条，请联系维护者扩容。`;
+}
+
 /**
  * 气泡标题：沿用当前版本的「老大，xxxx」，虎妞转发的消息为「虎妞说：」。
  * 标题已带来源（Hermes / Claude / Windows / DSH）时不再加「Hermes · 」前缀。只改显示，不改宿主快照与状态文件。
@@ -206,6 +213,7 @@ export function createHermesAlertPanel(options: {
   let pending: Set<string> | null = null;
   const acknowledged = new Set<string>();
   const historyFull = new Set<string>();
+  let lastRemaining: number | undefined;
   let error = '';
   let disposed = false;
   let renderedMessage: string | null = null;
@@ -239,9 +247,15 @@ export function createHermesAlertPanel(options: {
       renderMarkdownLite(message, renderedMessage, openLink);
     }
     const done = isLast() && !unconfirmed().length;
-    // 用户 2026-11-06 要求：不再显示数据新鲜度提示，只留确认失败/等待同步。
+    // 操作结果优先。重复渲染时不重写相同的 aria-live 文本。
     const full = historyFull.has(alert.id) || (done && historyFull.size > 0);
-    status.textContent = error || (full ? '确认记录已满，未确认的提醒已保留' : done ? '已确认，等待同步' : '');
+    const hint = full
+      ? '确认记录已满，未确认的提醒已保留。请联系维护者备份并扩容。'
+      : done
+        ? '已确认，等待同步'
+        : historyNotice(alert.historyRemaining);
+    const text = error || hint;
+    if (status.textContent !== text) status.textContent = text;
     open.disabled = !safeHermesUrl(alert.url);
     prev.hidden = count < 2;
     prev.disabled = !!pending || index === 0;
@@ -274,6 +288,7 @@ export function createHermesAlertPanel(options: {
     paint();
     let ok = true;
     for (const id of pending) {
+      const before = lastRemaining;
       const result = await acknowledge(options.baseUrl ?? ROUTE_PATH, id);
       if (!pending.has(id)) continue;
       if (result === 'failed') {
@@ -281,8 +296,10 @@ export function createHermesAlertPanel(options: {
         break;
       }
       // 快照可能比响应先到：已经移除的不记，免得同一 id 再来时被当成确认过。
-      if (result === 'history-full') historyFull.add(id);
-      else acknowledged.add(id);
+      if (result === 'history-full') {
+        // 请求在途时已恢复额度的快照优先，保留重试机会。
+        if ((lastRemaining ?? 0) <= (before ?? 0)) historyFull.add(id);
+      } else acknowledged.add(id);
     }
     pending = null;
     if (page?.alert.id === current) error = ok ? '' : '确认失败，请重试';
@@ -337,6 +354,10 @@ export function createHermesAlertPanel(options: {
     /** 灌入最新列表，返回当前显示的那一条。 */
     update(view: HermesAlertView): HermesAlert | null {
       const to = options.pager.sync(view.alerts);
+      // 扩容后同一条也能重试。重复渲染旧快照或翻到外部提醒时不重设拒绝记录。
+      const remaining = view.alerts.find((a) => a.historyRemaining !== undefined)?.historyRemaining;
+      if (remaining !== undefined && remaining > (lastRemaining ?? 0)) historyFull.clear();
+      lastRemaining = remaining;
       // 同一会话再次失败会用回同一个 id，离开过列表就不算确认过。
       const ids = new Set(view.alerts.map((alert) => alert.id));
       if (pending) for (const id of pending) if (!ids.has(id)) pending.delete(id);

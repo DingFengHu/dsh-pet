@@ -257,6 +257,7 @@ Object.assign(PetSprite.prototype, {
     const busy = this.inputBusy();
     if (busy === this._inputBusy) return;
     this._inputBusy = busy;
+    if (!busy && CONFIG.refScreenPx > 0) this.queueScreenFit();
     window.__dshPetDebug.inputBusy = busy;
     if (window.petBridge) window.petBridge.setInputBusy(busy);
   },

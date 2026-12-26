@@ -67,6 +67,16 @@ test('快照过滤非法条目和重复 ID，非法 URL 只禁用查看，stale 
   assert.deepEqual(resolveLeafPath('sections.hermesAlerts'), { where: 'section', name: 'hermesAlerts' });
 });
 
+test('剩余额度只接收非负安全整数，旧快照或非法额度不影响提醒', () => {
+  const values = [undefined, null, false, '0', -1, 1.5, Number.MAX_SAFE_INTEGER + 1, 0, 100, 101];
+  const alerts = values.map((historyRemaining, i) => ({ id: String(i), title: '虎妞', message: '', historyRemaining }));
+  const view = readHermesAlerts({ counter: 1, data: { petId: 'blue', alerts, stale: false } });
+  assert.deepEqual(
+    view?.alerts.map((a) => a.historyRemaining),
+    [...Array(7).fill(undefined), 0, 100, 101],
+  );
+});
+
 test('Hermes 槽让位于用户待办，压过工作与说话，不修改它们的输入', () => {
   const input = {
     todoOn: false,

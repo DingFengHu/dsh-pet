@@ -33,6 +33,7 @@ test('真实窗口表：关闭即撤下碰撞状态，主动召回只补缺失�
     index = '';
     webContents = Object.assign(new EventEmitter(), {
       setBackgroundThrottling() {},
+      isDestroyed: () => this.gone,
       isCrashed: () => false,
       send(channel: string, states: object) {
         if (channel === 'pet:flight-states') lastBroadcast = Object.keys(states);
