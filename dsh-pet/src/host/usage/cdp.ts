@@ -9,20 +9,48 @@
 /** 一条 CDP 连接。 */
 interface CdpConnection {
   send(method: string, params?: Record<string, unknown>, sessionId?: string): Promise<Record<string, unknown>>;
-  close(): void;
+  check(): void;
+  close(targetId: string | null): Promise<void>;
 }
 
 /**
  * 连接浏览器级 CDP WebSocket。
  *
  * @param wsUrl - webSocketDebuggerUrl。
+ * @param timeoutMs - 握手和查询共用的时限。
  * @returns 连接。
  */
-function connect(wsUrl: string): Promise<CdpConnection> {
+function connect(wsUrl: string, timeoutMs: number): Promise<CdpConnection> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(wsUrl);
     let id = 0;
     const pending = new Map<number, { resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void }>();
+    let failure: Error | undefined;
+    const disconnected = new Error('CDP 连接已断开');
+    const fail = (error: Error): void => {
+      failure = error;
+      reject(error); // 握手尚未完成
+      for (const p of pending.values()) p.reject(error);
+      pending.clear();
+    };
+    const deadline = setTimeout(() => {
+      fail(new Error('专用 Chrome 查询超时。'));
+      // 已连上时先让 finally 通过原连接关掉自己的标签。
+      if (ws.readyState !== WebSocket.OPEN) ws.close();
+    }, timeoutMs);
+    const check = (): void => {
+      if (failure) throw failure;
+      if (ws.readyState !== WebSocket.OPEN) throw disconnected;
+    };
+    const send: CdpConnection['send'] = (method, params = {}, sessionId) =>
+      new Promise((res, rej) => {
+        // WebSocket.send 在 CLOSING/CLOSED 时静默丢弃，绝不能留下无人应答的请求。
+        if (method !== 'Target.closeTarget') check();
+        if (ws.readyState !== WebSocket.OPEN) throw disconnected;
+        const msgId = ++id;
+        pending.set(msgId, { resolve: res, reject: rej });
+        ws.send(JSON.stringify({ id: msgId, method, params, ...(sessionId ? { sessionId } : {}) }));
+      });
     ws.onmessage = (event) => {
       const msg = JSON.parse(String(event.data)) as {
         id?: number;
@@ -32,23 +60,26 @@ function connect(wsUrl: string): Promise<CdpConnection> {
       const p = msg.id !== undefined ? pending.get(msg.id) : undefined;
       if (!p || msg.id === undefined) return;
       pending.delete(msg.id);
-      if (msg.error) p.reject(new Error(msg.error.message ?? 'CDP'));
+      if (msg.error) p.reject(new Error('专用 Chrome 命令失败。'));
       else p.resolve(msg.result ?? {});
     };
-    ws.onerror = () => reject(new Error('CDP'));
-    ws.onclose = () => {
-      for (const p of pending.values()) p.reject(new Error('CDP 连接已断开'));
-      pending.clear();
+    ws.onerror = ws.onclose = () => {
+      clearTimeout(deadline);
+      fail(disconnected);
     };
     ws.onopen = () =>
       resolve({
-        send: (method, params = {}, sessionId) =>
-          new Promise((res, rej) => {
-            const msgId = ++id;
-            pending.set(msgId, { resolve: res, reject: rej });
-            ws.send(JSON.stringify({ id: msgId, method, params, ...(sessionId ? { sessionId } : {}) }));
-          }),
-        close: () => ws.close(),
+        send,
+        check,
+        async close(targetId) {
+          clearTimeout(deadline);
+          if (targetId && ws.readyState === WebSocket.OPEN) {
+            const timer = setTimeout(() => fail(disconnected), 1000);
+            await send('Target.closeTarget', { targetId }).catch(() => undefined);
+            clearTimeout(timer);
+          }
+          ws.close();
+        },
       });
   });
 }
@@ -87,11 +118,10 @@ export async function readInBrowserTab(o: PageReadOptions): Promise<unknown> {
     throw new Error(`专用 Chrome 未运行，无法读取 ${o.site}。`);
   }
   if (!version.webSocketDebuggerUrl) throw new Error('专用 Chrome 未提供 CDP 地址。');
-  const cdp = await connect(version.webSocketDebuggerUrl).catch(() => {
+  const cdp = await connect(version.webSocketDebuggerUrl, o.timeoutMs).catch(() => {
     throw new Error('无法连接专用 Chrome。');
   });
   let targetId: string | null = null;
-  const deadline = setTimeout(() => cdp.close(), o.timeoutMs);
   try {
     targetId = String((await cdp.send('Target.createTarget', { url: o.url, background: true })).targetId);
     const sessionId = String((await cdp.send('Target.attachToTarget', { targetId, flatten: true })).sessionId);
@@ -108,6 +138,7 @@ export async function readInBrowserTab(o: PageReadOptions): Promise<unknown> {
     for (let i = 0; ; i++) {
       const state = (await evaluate('[location.href, document.readyState]').catch(() => null)) as
         [string, string] | null;
+      cdp.check(); // 页面跳转时求值可重试，断连或超时则立即结束。
       if (state && state[0].startsWith(o.expectPrefix) && state[1] !== 'loading') break;
       if (state && state[0] !== 'about:blank' && !state[0].startsWith(o.sameSite))
         throw new Error(`${o.site} 跳转到了其他页面，请在专用 Chrome 中检查登录。`);
@@ -116,8 +147,6 @@ export async function readInBrowserTab(o: PageReadOptions): Promise<unknown> {
     }
     return await evaluate(o.expression);
   } finally {
-    clearTimeout(deadline);
-    if (targetId) await cdp.send('Target.closeTarget', { targetId }).catch(() => undefined);
-    cdp.close();
+    await cdp.close(targetId);
   }
 }

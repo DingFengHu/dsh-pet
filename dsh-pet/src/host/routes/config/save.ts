@@ -5,14 +5,8 @@
  * 不校验配置形状（归 ../../config），不碰单宠显示位置（归 ./display）。
  * @module dsh-pet/src/host/routes/config/save
  */
-import {
-  readAllConfig,
-  readUserConfig,
-  saveUserConfig,
-  syncUserConfigFromDefault,
-  userConfigUnparsable,
-} from '../../config.ts';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { readAllConfig, readUserLayer, saveUserConfig, syncUserConfigFromDefault } from '../../config.ts';
+import { conflictingIds, writeConfigLayer } from './layer.ts';
 import { type RouteResult } from '../../http.ts';
 import type { PetRouteDeps, RouteInput } from '../types.ts';
 import { failResult, invalidJson, methodNotAllowed, okResult } from '../result.ts';
@@ -40,10 +34,8 @@ async function saveUserLayer(deps: PetRouteDeps, input: RouteInput): Promise<Rou
   try {
     // 透传保留：读当前磁盘上的用户文件原对象，把非白名单顶层字段带回给 saveUserConfig，
     // 保存不再抹掉用户手改的精调配置。
-    // 必须走 JSONC 容忍解析器（readUserConfig）：用户层可能是带 // 注释的 config.jsonc 原文，
-    // 严格 JSON.parse 会抛错并吞掉 → existing 变 undefined → 白名单重建 → 高级字段全丢。
-    const existing = readUserConfig(configPaths);
-    const clean = saveUserConfig(parsed, existing);
+    const layer = readUserLayer(configPaths);
+    const clean = saveUserConfig(parsed, layer.raw);
     if (!clean) {
       return failResult(
         'bad-request',
@@ -53,20 +45,27 @@ async function saveUserLayer(deps: PetRouteDeps, input: RouteInput): Promise<Rou
     // 损坏预检：用户层存在但连 JSONC 都解析不了（真损坏）→ 先不写盘。
     // 保存是白名单重建，existing 读不出来就等于把文件里剩下的内容整份丢掉，而且静默——
     // 所以回 needConfirm 让设置页弹窗（取消 = 不动文件；确认 = 带 ?force=1 强行重建）。
-    if (input.url.searchParams.get('force') !== '1' && userConfigUnparsable(configPaths)) {
+    if (input.url.searchParams.get('force') !== '1' && layer.invalid) {
       return failResult('user-config-unparsable', '用户配置无法解析，需确认后重建', {
         needConfirm: true,
         userFile: userConfigPath,
       });
     }
-    await mkdir(userRoot, { recursive: true });
-    await writeFile(userConfigPath, JSON.stringify(clean, null, 2), 'utf8');
+    const conflicts = conflictingIds(
+      readAllConfig(configPaths, layer),
+      'main',
+      clean.pets as Record<string, unknown>[],
+    );
+    if (conflicts.length > 0) return failResult('bad-request', '宠物 id 与其它种类冲突：' + conflicts.join('、'));
+    await writeConfigLayer({ dir: userRoot, path: userConfigPath }, clean);
     void requestRestart(); // display/size 等可能变化：重解析桌面宠物并重启 Helper（异步，不阻塞保存响应）
     // 响应体 = 保存后的成品聚合（与 GET /config 同一份，字段已填满）：设置页直接交给
     // flattenConfigPets 拍平渲染，客户端的条目级字段只有这一处填充。
     return okResult(readAllConfig(configPaths));
   } catch (e) {
-    ctx.logger?.warn?.(`[dsh-pet] config save failed: ${e instanceof Error ? e.message : String(e)}`);
+    ctx.logger?.warn?.(
+      `[dsh-pet] config save failed: ${userConfigPath}: ${e instanceof Error ? e.message : String(e)}`,
+    );
     return failResult('generate-error', 'failed to save config');
   }
 }

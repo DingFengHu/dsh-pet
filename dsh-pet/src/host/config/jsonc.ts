@@ -39,19 +39,45 @@ function stripJsonc(src: string): string {
   return out.trim();
 }
 
+function parseJsonc(source: string): Record<string, unknown> | undefined {
+  const raw = JSON.parse(stripJsonc(source)) as unknown;
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : undefined;
+}
+
+/** 写入前只读一次。仅文件不存在可视为空配置，I/O 错误向上传递，不能用 force 绕过。 */
+export function readUserLayer(paths: ConfigPaths): { raw?: Record<string, unknown>; invalid: boolean } {
+  for (const file of [paths.userFile, paths.legacyUserFile]) {
+    if (!file) continue;
+    let source: string;
+    try {
+      source = readFileSync(file, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw error;
+    }
+    try {
+      const raw = parseJsonc(source);
+      return raw ? { raw, invalid: false } : { invalid: true };
+    } catch {
+      return { invalid: true };
+    }
+  }
+  return { invalid: false };
+}
+
 /** 读取并解析 JSONC 文件；不存在/解析失败 → undefined（调用方决定处理） */
-export function readJsonc(path: string): Record<string, unknown> | undefined {
+export function readJsonc(path: string, strictIO = false): Record<string, unknown> | undefined {
   try {
-    const raw = JSON.parse(stripJsonc(readFileSync(path, 'utf8'))) as unknown;
-    return raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : undefined;
-  } catch {
+    return parseJsonc(readFileSync(path, 'utf8'));
+  } catch (error) {
+    if (strictIO && !(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     return undefined;
   }
 }
 
 /**
  * 读磁盘上的用户层原对象（JSONC 容忍，与读取路径共用同一份解析器）。
- * 写路径必须用它：PUT /config 的透传保留要把用户手改的高级字段原样带回，而用户层可能是带 // 注释
+ * 只读场景容错，写入用 readUserLayer。用户层可能是带 // 注释
  * 的 config.jsonc 原文；若用严格 JSON.parse，解析抛错被吞 → existing 变 undefined → 白名单重建
  * → 高级字段全部丢失。文件不存在 / 损坏 → undefined。
  */

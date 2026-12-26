@@ -7,6 +7,7 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { EventEmitter } from 'node:events';
 
 interface RecallApi {
   isHidden(): boolean;
@@ -20,6 +21,86 @@ interface RecallModule {
 }
 
 const { createRecall } = createRequire(import.meta.url)('../../runtime/electron-helper/main/recall.js') as RecallModule;
+
+test('真实窗口表：关闭即撤下碰撞状态，主动召回只补缺失窗口，清空后不复活', () => {
+  const { createWindows } = createRequire(import.meta.url)('../../runtime/electron-helper/main/windows.js');
+  const original = process.env.DSH_PET_PETS;
+  let nextId = 0;
+  let lastBroadcast: string[] = [];
+  class FakeWindow extends EventEmitter {
+    id = ++nextId;
+    gone = false;
+    index = '';
+    webContents = Object.assign(new EventEmitter(), {
+      setBackgroundThrottling() {},
+      isCrashed: () => false,
+      send(channel: string, states: object) {
+        if (channel === 'pet:flight-states') lastBroadcast = Object.keys(states);
+      },
+    });
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces() {}
+    setIgnoreMouseEvents() {}
+    setSkipTaskbar() {}
+    isVisible() {
+      return true;
+    }
+    isDestroyed() {
+      return this.gone;
+    }
+    async loadFile(_file: string, opts: { query: { petIndex: string } }) {
+      this.index = opts.query.petIndex;
+    }
+    destroy() {
+      this.gone = true;
+      this.emit('closed');
+    }
+  }
+  const pets = createWindows({
+    BrowserWindow: FakeWindow,
+    screen: { getAllDisplays: () => [], getPrimaryDisplay: () => ({ id: 1 }) },
+    helperDir: '.',
+    buildDeskGeometry: () => ({ hull: { x: 0, y: 0, width: 1920, height: 1080 } }),
+    dpi: { petScale: () => 1 },
+    topmostLevel: () => '',
+    taskbarWatchdogEnabled: false,
+  });
+  const recall = createRecall({ petWindows: pets, topmostLevel: 'screen-saver' });
+  const { windows, petStates } = pets.state;
+  try {
+    process.env.DSH_PET_PETS = JSON.stringify([{ id: 'a' }, { id: 'b' }]);
+    pets.create();
+    const a = windows.get('a');
+    pets.updatePetState('a', { x: 1 });
+    pets.updatePetState('b', { x: 2 });
+    windows.get('b').destroy();
+    assert.deepEqual([...windows.keys()], ['a']);
+    assert.deepEqual(lastBroadcast, ['a']);
+    assert.equal(petStates.has('b'), false);
+    recall.recall();
+    assert.equal(windows.get('a'), a);
+    assert.equal(windows.get('b')?.index, '1');
+    recall.recall();
+    assert.equal(nextId, 3);
+    pets.closeAll();
+    assert.equal(petStates.size, 0);
+    process.env.DSH_PET_PETS = '[{"id":"a"}]';
+    pets.create();
+    recall.recall();
+    pets.updatePetState('a', { x: 3 });
+    assert.deepEqual([...windows.keys()], ['a']);
+    assert.deepEqual(lastBroadcast, ['a']);
+    process.env.DSH_PET_PETS = '[]';
+    pets.closeAll();
+    recall.recall();
+    assert.equal(windows.size, 0);
+  } finally {
+    pets.closeAll();
+    pets.stopTaskbarWatchdog();
+    if (original === undefined) delete process.env.DSH_PET_PETS;
+    else process.env.DSH_PET_PETS = original;
+  }
+});
 
 /** 假窗口：记录收到的调用。 */
 function fakeWindow(options: { visible?: boolean; destroyed?: boolean; crashed?: boolean } = {}) {
@@ -49,12 +130,18 @@ function harness(windows: Array<ReturnType<typeof fakeWindow>>) {
   const offTaskbar: unknown[] = [];
   const changes: boolean[] = [];
   const rebuilds: string[] = [];
+  const existing = new Map(windows.map((w, i) => [String(i), w]));
   const recall = createRecall({
     petWindows: {
-      state: { windows: new Map(windows.map((w, i) => [String(i), w])) },
+      state: { windows: existing },
       keepOffTaskbar: (win: unknown) => offTaskbar.push(win),
-      closeAll: () => rebuilds.push('closeAll'),
-      create: () => rebuilds.push('create'),
+      closeAll: () => {
+        existing.clear();
+        rebuilds.push('closeAll');
+      },
+      create: () => {
+        if (!existing.size) rebuilds.push('create');
+      },
     },
     topmostLevel: 'screen-saver',
     onChange: (hidden: boolean) => changes.push(hidden),

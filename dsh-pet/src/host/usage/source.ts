@@ -21,13 +21,15 @@ export interface SourceSnapshot<T> {
 }
 
 /** 来源节流参数。 */
-export interface SourceTiming {
+export interface SourceTiming<T> {
   /** 成功后多久再读（ms）。 */
   readonly refreshMs: number;
   /** 失败后多久重试（ms）。 */
   readonly retryMs: number;
   /** 手动刷新的最短间隔（ms），防止连点把外部接口打爆。 */
   readonly minForceMs: number;
+  /** 成功结果可以提前到期，例如合计里的第一笔赠额失效。 */
+  readonly expiresAt?: (value: T) => number | null;
 }
 
 /** 带缓存的来源。 */
@@ -46,7 +48,11 @@ export interface Source<T> {
  * @param now - 时钟（测试注入）。
  * @returns 带缓存的来源。
  */
-export function createSource<T>(read: () => Promise<T>, timing: SourceTiming, now: () => number = Date.now): Source<T> {
+export function createSource<T>(
+  read: () => Promise<T>,
+  timing: SourceTiming<T>,
+  now: () => number = Date.now,
+): Source<T> {
   let data: T | null = null;
   let error: string | null = null;
   let okAt: number | null = null;
@@ -55,10 +61,12 @@ export function createSource<T>(read: () => Promise<T>, timing: SourceTiming, no
 
   const ensure = (force = false): Promise<void> => {
     if (inFlight) return inFlight;
-    const since = now() - attemptAt;
+    const at = now();
+    const since = at - attemptAt;
+    const expiresAt = error === null && data !== null ? timing.expiresAt?.(data) : null;
     const due = force ? since >= timing.minForceMs : since >= (error ? timing.retryMs : timing.refreshMs);
-    if (!due) return Promise.resolve();
-    attemptAt = now();
+    if (!due && (expiresAt == null || expiresAt > at)) return Promise.resolve();
+    attemptAt = at;
     inFlight = read()
       .then((value) => {
         data = value;

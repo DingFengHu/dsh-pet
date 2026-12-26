@@ -290,6 +290,15 @@ async def snapshot():
                             ("last_delivery_error", job.get("last_delivery_error"), BODY_LIMIT)):
                         if shown := spend(body(value, limit=limit)):
                             safe[key] = shown
+                    # foldSnapshot only uses history for the latest canonical execution.
+                    # A newer delivery/config failure can coexist with an older sticky error.
+                    run_at = safe.get("last_run_at")
+                    if not safe["canonical_completions"] or not safe["canonical_completions"][-1] or not run_at:
+                        continue
+                    if (safe["last_failure_at"] and isinstance(run_at, str)
+                            and run_at != safe["last_failure_at"]
+                            and safe.get("last_status") not in ("delivery_failed", "blocked_config")):
+                        continue
                     try:
                         history = await asyncio.to_thread(native_get, home, endpoint,
                             "/api/cron/jobs/" + quote(job["id"], safe="") + "/runs?limit=" + str(RUN_LIMIT), name)

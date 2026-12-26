@@ -67,7 +67,7 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 // 必须赶在任何 getPath('userData') 之前设；名字必须与 src/host/storage-paths.ts 的 DESKTOP_APP_NAME
 // 逐字一致（测试直接读本文件比对，改名不同步就红）。
 // 应用模式（本文件被 src/app/main.ts 同进程 require）：双击启动的用户没有终端，托盘必须有「退出」；
-// 手动 start-desktop 流同理，BRIDGE 模式则由宿主决定能否退（见 startTray 的 quitApp）。
+// 手动 start-desktop 流同理，BRIDGE 模式则由宿主决定能否退（见 tray.js 的 quitApp）。
 const APP_MODE = process.env.DSH_PET_APP_MODE === '1';
 // 只供同进程应用自己的请求使用，绝不出现在渲染端地址或日志里。
 const APP_TOKEN = APP_MODE ? process.env.DSH_PET_APP_TOKEN : undefined;
@@ -202,8 +202,7 @@ if (BRIDGE) {
 // 托盘放在本进程，是因为它是桌面模式唯一不进浏览器的入口：某只宠物的 display 改成 web/none 后
 // 桌面窗口与它自己的右键菜单一起消失，只有托盘还能在桌面侧把它切回来。
 // 它不是非有不可：main 条目的 trayEnabled 为 false 时不建托盘，宿主也就不再为本进程常驻。
-// 数据不新增通道：读写都走渲染端在用的同一条 bridge。菜单是静态的——每次切换 display 宿主都会重启
-// 本进程（syncDesktop），新进程按新配置重建菜单，所以不需要「重建菜单刷新勾选」的逻辑。
+// 数据不新增通道：读写都走渲染端在用的同一条 bridge。独立应用重建窗口时同步图标和菜单。
 
 const PET_ROUTE = '/dsh-pet-7340';
 const ORIGIN = new URL(process.env.DSH_PET_CONFIG_URL || 'http://127.0.0.1:3080/dsh-pet-7340/config').origin;
@@ -230,7 +229,7 @@ const petWindows = createWindows({
 const recall = createRecall({
   petWindows,
   topmostLevel: topmostLevel(process.platform),
-  onChange: () => void tray.refresh(),
+  onChange: () => tray.refreshMenu(),
 });
 /** 托盘：显示开关、召回/隐藏与退出入口。 */
 const tray = createTray({
@@ -258,6 +257,12 @@ const tray = createTray({
 app.on('second-instance', () => {
   console.error('[dsh-pet-desktop-helper] second launch: recalling pets');
   recall.recall();
+  // 独立应用既无桌面宠物又无托盘时，双击仍能进设置。仅打开本机应用提供的同源地址。
+  if (!APP_MODE || tray.exists() || petWindows.state.windows.size) return;
+  const settings = process.env.DSH_PET_SITE_URL || '';
+  if (settings.startsWith(ORIGIN + '/standalone-ai/')) {
+    shell.openExternal(settings).catch(() => console.error('[dsh-pet-desktop-helper] open settings failed'));
+  }
 });
 
 /**
@@ -372,7 +377,6 @@ app.whenReady().then(() => {
 // 宿主改 display 时是 SIGTERM/SIGKILL 硬杀，Windows 上拦不到，所以这条只覆盖优雅退出。
 app.on('before-quit', () => {
   petWindows.stopTaskbarWatchdog();
-  if (!tray.exists()) return;
   try {
     tray.destroy();
   } catch (e) {

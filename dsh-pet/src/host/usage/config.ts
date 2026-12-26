@@ -59,7 +59,7 @@ const str = (value: unknown): string | null => (typeof value === 'string' && val
  */
 function credit(raw: unknown): CreditFallback {
   const o = obj(raw);
-  const grant = typeof o.grantUsd === 'number' && o.grantUsd > 0 ? o.grantUsd : 200;
+  const grant = typeof o.grantUsd === 'number' && Number.isFinite(o.grantUsd) && o.grantUsd >= 0 ? o.grantUsd : 200;
   const day =
     Number.isInteger(o.resetDay) && (o.resetDay as number) >= 1 && (o.resetDay as number) <= 31
       ? (o.resetDay as number)

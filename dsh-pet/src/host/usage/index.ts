@@ -11,6 +11,7 @@ import {
   createClaudeApiReader,
   createCodexApiReader,
   createDeepSeekReader,
+  currentOpenAiCredit,
   readOpenAiGrants,
   type ApiUsage,
   type DeepSeekBalance,
@@ -78,6 +79,7 @@ function buildSources(config: UsageConfig, cwd: string): UsageSources {
     refreshMs: 6 * 60 * MIN,
     retryMs: 15 * MIN,
     minForceMs: 15 * MIN,
+    expiresAt: (value) => value.nextResetAt,
   });
   const readGrants = async (): Promise<{
     data: Awaited<ReturnType<typeof readOpenAiGrants>> | null;
@@ -111,6 +113,7 @@ function buildSources(config: UsageConfig, cwd: string): UsageSources {
         refreshMs: 10 * MIN,
         retryMs: 2 * MIN,
         minForceMs: MIN,
+        expiresAt: (value) => value.nextResetAt,
       },
     ),
     claudeApi: createSource(createClaudeApiReader(config), { refreshMs: 10 * MIN, retryMs: 2 * MIN, minForceMs: MIN }),
@@ -155,10 +158,12 @@ export function createUsageServiceFrom(load: () => Promise<UsageSources>): Usage
       const all = [s.codex, s.claude, s.codexApi, s.claudeApi, s.deepseek, s.openrouter];
       const pending = Promise.allSettled(all.map((src) => src.ensure(force)));
       await Promise.race([pending, new Promise((r) => setTimeout(r, waitMs))]);
+      const codexApi = s.codexApi.peek();
       return {
         codex: s.codex.peek(),
         claude: s.claude.peek(),
-        codexApi: s.codexApi.peek(),
+        // 刷新超时或取费用失败时，保留旧费用，但不把已经到期的赠额回给面板。
+        codexApi: { ...codexApi, data: codexApi.data && currentOpenAiCredit(codexApi.data) },
         claudeApi: s.claudeApi.peek(),
         deepseek: s.deepseek.peek(),
         openrouter: s.openrouter.peek(),

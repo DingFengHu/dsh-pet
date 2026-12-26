@@ -124,16 +124,19 @@ describe('flattenConfigPets —— 成品 → 渲染列表的唯一填充点', (
     //    带 // 注释的 config.jsonc 原文，严格 JSON.parse 会抛错并被 catch 吞掉 →
     //    existing 变 undefined → 白名单重建 → 用户手改的高级字段（animations/physics/memes…）
     //    全部丢失。这条回归必须钉住（同步写入用户层时不得丢高级字段）。
-    assert.ok(/readUserConfig\(configPaths\)/.test(host), 'PUT /config 必须用 readUserConfig 读用户层（JSONC 容忍）');
+    const save = readSource('../host/routes/config/save.ts');
+    assert.equal(save.match(/readUserLayer\(configPaths\)/g)?.length, 1, '保存只读一次用户层，保留 JSONC 字段');
+    assert.match(save, /saveUserConfig\(parsed, layer\.raw\)/);
     assert.ok(
       !/JSON\.parse\(await readFile\(userConfigPath/.test(host),
       '不得用严格 JSON.parse 读用户层：带注释的配置会解析失败，保存时静默丢掉全部高级字段',
     );
-    // ⑤ 保存前必须有损坏预检：用户层解析不了时先不写盘，回 409 让设置页弹窗
+    // ⑤ 保存前必须用同一份读取结果做损坏预检，先不写盘，让设置页弹窗
     //    （取消 = 不动文件 / 确认 = 强行重建）。没有它就会出现"损坏 → 静默白名单重建 → 配置全丢"。
     assert.ok(
-      /userConfigUnparsable\(configPaths\)/.test(host),
-      'PUT /config 必须先做损坏预检（userConfigUnparsable），损坏时回 409 而不是静默重建',
+      /get\('force'\) !== '1' && layer\.invalid/.test(save) &&
+        save.indexOf('layer.invalid') < save.indexOf('await writeConfigLayer'),
+      'PUT /config 必须在写盘前用本次读取结果做损坏预检，未经确认不能重建',
     );
     // ⑥ 前端不得把带默认参数的 handler 直接交给 React：`onClick: save` 会让 React 把
     //    MouseEvent 当第一个实参传进去 → save(force) 里的 force 成了真值 → 每次保存都拼

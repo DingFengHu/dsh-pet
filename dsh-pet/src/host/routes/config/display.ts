@@ -6,11 +6,10 @@
  * 不解析整段 pets[]，不负责配置读取的合并（归 ../../config）。
  * @module dsh-pet/src/host/routes/config/display
  */
-import { PET_DISPLAY_SET, findPetInstance, readAllConfig, saveUserConfig } from '../../config.ts';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { PET_DISPLAY_SET, findPetInstance, readAllConfig, readUserLayer, saveUserConfig } from '../../config.ts';
 import { type RouteResult } from '../../http.ts';
 import type { PetRouteDeps, RouteInput } from '../types.ts';
-import { resolveConfigLayer } from './layer.ts';
+import { resolveConfigLayer, writeConfigLayer } from './layer.ts';
 import { failResult, invalidJson, methodNotAllowed, okResult } from '../result.ts';
 
 /**
@@ -35,16 +34,21 @@ export async function setPetDisplay(deps: PetRouteDeps, input: RouteInput): Prom
     return failResult('bad-request', `display 必须是 web / desktop / both / none：${nextDisplay}`);
   }
   let merged: Record<string, Record<string, unknown>>;
+  let main;
   try {
-    merged = readAllConfig(deps.configPaths);
-  } catch (e) {
-    return failResult('generate-error', e instanceof Error ? e.message : String(e));
+    main = readUserLayer(deps.configPaths);
+    merged = readAllConfig(deps.configPaths, main);
+  } catch {
+    return failResult('generate-error', '读取宠物配置失败，请重试');
   }
   // 命中不到有两种可能：id 根本不存在，或该实例在合并时因 id 与其它条目重复被跳过（不在聚合里）。
   // 两种都只能按「没有这只桌宠」报——绝不能凭 id 去猜它「应该」属于哪个文件。
   const hit = findPetInstance(merged, petId);
   if (!hit) return failResult('unknown-pet', `没有这只桌宠：${petId}`);
-  const resolved = resolveConfigLayer(deps, hit.entry);
+  if (hit.entry === 'main' && main.invalid) {
+    return failResult('user-config-unparsable', '用户配置无法解析，请到设置页确认后再切换');
+  }
+  const resolved = resolveConfigLayer(deps, hit.entry, main.raw);
   // 单只端点把「条目文件找不到」仍报 generate-error：id 在合并里存在、文件却消失，属于安装或 IO
   // 异常，不是调用方参数问题（整条目端点会把它报成 unknown-entry，两者语义不同）。
   if (!resolved.ok) return failResult('generate-error', `宠物条目配置文件找不到：${hit.entry}`);
@@ -52,12 +56,20 @@ export async function setPetDisplay(deps: PetRouteDeps, input: RouteInput): Prom
   // 整段替换语义：saveUserConfig 重建的是整个 pets 数组，必须带上该层全部宠物，只把目标
   // 那只的 display 换掉（漏掉别的 = 把它们从配置里删掉）。
   const layerPets = Array.isArray(hit.conf.pets) ? (hit.conf.pets as Record<string, unknown>[]) : [];
+  const original = layer.existing?.pets;
+  // 旧配置可能有被合并器过滤的冲突实例，不能用残缺的聚合覆盖整层。
+  if (
+    Array.isArray(original) &&
+    original.length &&
+    (original.length !== layerPets.length ||
+      original.some((pet, i) => String(pet?.id ?? '').trim() !== layerPets[i]?.id))
+  )
+    return failResult('bad-request', '配置中有重复或无效的宠物 id，请先修复后再切换显示');
   const pets = layerPets.map((p) => (String(p.id) === petId ? { ...p, display: nextDisplay } : p));
   const clean = saveUserConfig({ pets }, layer.existing);
   if (!clean) return failResult('bad-request', '宠物配置非法');
   try {
-    await mkdir(layer.dir, { recursive: true });
-    await writeFile(layer.path, JSON.stringify(clean, null, 2), 'utf8');
+    await writeConfigLayer(layer, clean);
   } catch (e) {
     return failResult('generate-error', e instanceof Error ? e.message : String(e));
   }

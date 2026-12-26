@@ -349,11 +349,15 @@ function startLoops() {
   // 语音每句的开始/结束推进气泡的收起计划：合成慢时气泡挂住，播完再收。
   // 按文本认句：本窗口只装一只宠物，但同一份状态是模块单例，认句才不会算到别人头上。
   S.subscribeVoiceUtterance((event) => {
-    for (const s of sprites) if (s.whisperText === event.text) s.applyWhisperHold(event);
+    for (const s of sprites) {
+      if (s.whisperText === event.text) {
+        s.applyWhisperHold({ kind: event.kind === 'start' ? 'hold' : 'release', seq: event.seq });
+      }
+    }
   });
 
   // 统一轮询是自调度的长轮询（请求 → 处理 → 立刻再请求）：宿主在版本没变时挂起，空闲时
-  // 1 请求/秒，叶子一变立刻收到。本窗口只装一只宠物，所以每个窗口各跑一份；全局计数器意味着
+  // 到 STATE_WAIT_MS 才续挂，叶子一变立刻收到。本窗口只装一只宠物，所以每个窗口各跑一份；全局计数器意味着
   // 任意写入会唤醒所有窗口（有意为之）。
   const stateLoop = async () => {
     const hit = await pollStateOnce();

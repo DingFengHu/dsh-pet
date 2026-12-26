@@ -34,6 +34,8 @@ function harness(options: {
   isBridge?: boolean;
   canQuit?: boolean;
   pets?: Array<Record<string, unknown>>;
+  trayEnabled?: boolean;
+  configFailed?: boolean;
   recall?: Record<string, unknown>;
   popupMenu?: Record<string, unknown>;
 }) {
@@ -66,7 +68,11 @@ function harness(options: {
       requests.push(method + ' ' + url);
       if (body !== undefined) bodies.push(body);
       if (url.endsWith('/config')) {
-        return { status: 200, body: JSON.stringify({ main: { pets: options.pets ?? [] } }) };
+        if (options.configFailed) return { status: 200, body: JSON.stringify({ ok: false, reason: 'generate-error' }) };
+        return {
+          status: 200,
+          body: JSON.stringify({ main: { pets: options.pets ?? [], trayEnabled: options.trayEnabled } }),
+        };
       }
       if (url.endsWith('/quit')) {
         return { status: 200, body: JSON.stringify({ canQuit: options.canQuit === true }) };
@@ -206,7 +212,11 @@ describe('createTray —— 位置复原与隐藏/显示', () => {
 
   test('显示中：有「位置复原」和「隐藏宠物」，点了分别调 recall / hide，且排在退出之前', async () => {
     const r = fakeRecall();
-    const { tray, menus } = harness({ appMode: true, pets: [{ label: 'a', id: 'a', display: 'both' }], recall: r.recall });
+    const { tray, menus } = harness({
+      appMode: true,
+      pets: [{ label: 'a', id: 'a', display: 'both' }],
+      recall: r.recall,
+    });
     await tray.start();
     const menu = lastMenu(menus);
     const labels = menu.map((item) => item.label);
@@ -221,7 +231,11 @@ describe('createTray —— 位置复原与隐藏/显示', () => {
 
   test('隐藏中：刷新后变成「显示宠物」，点了调 show', async () => {
     const r = fakeRecall();
-    const { tray, menus } = harness({ appMode: true, pets: [{ label: 'a', id: 'a', display: 'both' }], recall: r.recall });
+    const { tray, menus } = harness({
+      appMode: true,
+      pets: [{ label: 'a', id: 'a', display: 'both' }],
+      recall: r.recall,
+    });
     await tray.start();
     r.state.hidden = true;
     await tray.refresh();
@@ -236,7 +250,11 @@ describe('createTray —— 位置复原与隐藏/显示', () => {
 
   test('菜单文字过期（刷新失败）时，点击仍按真实状态切换', async () => {
     const r = fakeRecall();
-    const { tray, menus } = harness({ appMode: true, pets: [{ label: 'a', id: 'a', display: 'both' }], recall: r.recall });
+    const { tray, menus } = harness({
+      appMode: true,
+      pets: [{ label: 'a', id: 'a', display: 'both' }],
+      recall: r.recall,
+    });
     await tray.start();
     const stale = lastMenu(menus).find((item) => item.label === '隐藏宠物');
     r.state.hidden = true; // 已隐藏，但菜单没刷新，仍写着「隐藏宠物」
@@ -272,6 +290,38 @@ describe('createTray —— 自绘菜单（Windows 高 DPI 字号）', () => {
 });
 
 describe('createTray —— 重建后刷新', () => {
+  test('独立版热切托盘：冷启动关闭，启用即建，关闭销毁，再启用能右键退出', async () => {
+    let shown: MenuItem[] = [];
+    const options = {
+      appMode: true,
+      trayEnabled: false,
+      pets: [{ id: 'a', display: 'none' }],
+      popupMenu: {
+        show(template: MenuItem[]) {
+          shown = template;
+        },
+      },
+    };
+    const { tray, handlers, quits } = harness(options);
+    await tray.start();
+    assert.equal(tray.exists(), false);
+    options.trayEnabled = true;
+    await tray.refresh();
+    assert.equal(tray.exists(), true);
+    const rightClick = handlers['right-click'];
+    await tray.refresh();
+    assert.equal(handlers['right-click'], rightClick, '同一配置重复刷新不应重建图标');
+    options.trayEnabled = false;
+    await tray.refresh();
+    assert.equal(tray.exists(), false);
+    options.trayEnabled = true;
+    await tray.refresh();
+    handlers['right-click']();
+    await new Promise((resolve) => setImmediate(resolve));
+    shown.find((item) => item.label === '退出')?.click?.();
+    assert.deepEqual(quits, ['app.quit']);
+  });
+
   test('refresh 重读配置：勾选跟着变，菜单被替换', async () => {
     const pets: Array<Record<string, unknown>> = [{ label: 'a', id: 'a', display: 'both' }];
     const { tray, menus } = harness({ pets });
@@ -283,9 +333,33 @@ describe('createTray —— 重建后刷新', () => {
     assert.equal(lastMenu(menus)[0].checked, false, '配置变了勾选要跟着变');
   });
 
-  test('没建托盘时 refresh 什么都不做（托盘开关关掉的情况）', async () => {
+  test('启动或刷新期间遇到退出和快速切换，旧配置不会重新建立图标', async () => {
+    const options = { appMode: true, pets: [{ id: 'a', display: 'desktop' }], trayEnabled: true };
+    const { tray } = harness(options);
+    const starting = tray.start();
+    options.trayEnabled = false;
+    await Promise.all([starting, tray.refresh()]);
+    assert.equal(tray.exists(), false);
+    options.trayEnabled = true;
+    const pending = tray.refresh();
+    tray.destroy();
+    await pending;
+    assert.equal(tray.exists(), false);
+  });
+
+  test('配置中无宠物时刷新仍不建托盘', async () => {
     const { tray, menus } = harness({ pets: [] });
     await tray.refresh();
     assert.equal(menus.length, 0);
+  });
+
+  test('配置读取失败不能当成主动关闭托盘', async (t) => {
+    const options = { appMode: true, pets: [{ id: 'a', display: 'none' }], configFailed: false };
+    const { tray } = harness(options);
+    await tray.start();
+    options.configFailed = true;
+    t.mock.method(console, 'error', () => {});
+    await tray.refresh();
+    assert.equal(tray.exists(), true);
   });
 });

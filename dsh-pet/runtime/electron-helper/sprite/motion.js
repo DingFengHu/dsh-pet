@@ -245,18 +245,23 @@ Object.assign(PetSprite.prototype, {
     // spring：过阻尼弹簧跟随——没有行程时间，靠收敛判定自己收尾
     let last = performance.now();
     const vel = { vx: 0, vy: 0 };
+    // sendBounds 会按窗口像素取整，不能把取整后的 this.pos 反馈给下一步积分。
+    let { x, y } = this.pos;
+    const power = this.physics.throwPower || 1;
     const step = () => {
       if (this.posFollowToken !== token) return;
       const now = performance.now();
       const dt = Math.min((now - last) / 1000, 1 / 30);
       last = now;
-      let x = this.pos.x;
-      let y = this.pos.y;
-      vel.vx = S.springStep(vel.vx, x, px, dt, this.physics.throwPower);
-      vel.vy = S.springStep(vel.vy, y, py, dt, this.physics.throwPower);
-      x += vel.vx * dt;
-      y += vel.vy * dt;
-      this.sendBounds(x, y);
+      // 高力度会放大阻尼项，低帧率时细分以免反向振荡。限制每帧步数及每步的有效时长。
+      const steps = Math.min(8, Math.max(1, Math.ceil(30 * power * dt)));
+      const h = Math.min(dt / steps, 1 / 30 / power);
+      for (let i = 0; i < steps; i++) {
+        vel.vx = S.springStep(vel.vx, x, px, h, power);
+        vel.vy = S.springStep(vel.vy, y, py, h, power);
+        x += vel.vx * h;
+        y += vel.vy * h;
+      }
       // 收敛判定：足够近且足够慢 → 精确落位并提交。拖拽跟手靠指针松手结束，这条得自己判。
       if (Math.abs(px - x) < 0.5 && Math.abs(py - y) < 0.5 && Math.abs(vel.vx) < 1 && Math.abs(vel.vy) < 1) {
         this.posFollow = null;
@@ -264,6 +269,7 @@ Object.assign(PetSprite.prototype, {
         this.customPos = { rx: fx, ry: fy };
         return;
       }
+      this.sendBounds(x, y);
       this.posFollow = requestAnimationFrame(step);
     };
     this.posFollow = requestAnimationFrame(step);

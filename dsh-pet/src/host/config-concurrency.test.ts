@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, test } from 'node:test';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -98,7 +99,7 @@ async function request(path: string, method = 'GET', body?: unknown) {
   });
   return {
     status: response.status,
-    body: (await response.json()) as { main?: { pets: Array<{ id: string }> }; pack?: unknown },
+    body: (await response.json()) as { main?: { pets: Array<{ id: string }> }; pack?: unknown; reason?: string },
   };
 }
 
@@ -109,6 +110,99 @@ const read = (path = file) => {
 };
 const displays = (value: { pets: Array<{ id: string; display: string }> }) =>
   Object.fromEntries(value.pets.map((p) => [p.id, p.display]));
+
+async function busyOnce<T>(target: string, run: () => Promise<T>): Promise<T> {
+  const readFile = fs.readFileSync;
+  let failed = false;
+  fs.readFileSync = ((path, options) => {
+    if (!failed && path === target) {
+      failed = true;
+      throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    }
+    return readFile(path, options);
+  }) as typeof readFile;
+  syncBuiltinESMExports();
+  try {
+    const result = await run();
+    assert.ok(failed);
+    return result;
+  } finally {
+    fs.readFileSync = readFile;
+    syncBuiltinESMExports();
+  }
+}
+
+test('同一次保存首次读取失败不能丢手写字段，force 只适用于解析错误', async () => {
+  const original = '// 自定义\n' + JSON.stringify({ pets: [pet('main')], memes: ['keep'], voiceEnabled: true });
+  writeFileSync(file, original);
+  const result = await busyOnce(file, () => request('config?force=1', 'PUT', { pets: [pet('beta')] }));
+  assert.equal(result.body.reason, 'generate-error');
+  assert.equal(readFileSync(file, 'utf8'), original);
+  assert.ok((await request('config', 'PUT', { pets: [pet('beta')] })).body.main);
+  assert.deepEqual(read().memes, ['keep']);
+  assert.equal(read().voiceEnabled, true);
+});
+
+test('切换显示不能覆盖损坏的主配置，设置页确认后仍可重建', async () => {
+  writeFileSync(file, '{"incomplete":');
+  const change = await request('pet-display', 'POST', { id: 'main', display: 'none' });
+  assert.equal(change.body.reason, 'user-config-unparsable');
+  assert.equal(readFileSync(file, 'utf8'), '{"incomplete":');
+  assert.ok((await request('config?force=1', 'PUT', { pets: [pet('main')] })).body.main);
+});
+
+test('主层保存不能抢占扩展包 id，默认回退也不制造重复实例', async () => {
+  writeFileSync(packFile, JSON.stringify({ pets: [pet('pet-2')] }));
+  const original = readFileSync(file, 'utf8');
+  const change = await request('config', 'PUT', { pets: [pet('main'), pet('pet-2')] });
+  assert.equal(change.body.reason, 'bad-request');
+  assert.equal(readFileSync(file, 'utf8'), original);
+  rmSync(file);
+  writeFileSync(packFile, JSON.stringify({ pets: [pet('main')] }));
+  const data = (await request('config')).body;
+  assert.deepEqual(
+    data.main?.pets.map((p) => p.id),
+    ['main'],
+  );
+  assert.deepEqual((data.pack as { pets: unknown[] }).pets, []);
+});
+
+test('跨层查重遇到读取失败时拒绝写入，下一次仍能识别冲突', async () => {
+  writeFileSync(packFile, JSON.stringify({ pets: [pet('pack-a')] }));
+  const saveMain = () => request('config', 'PUT', { pets: [pet('pack-a')] });
+  const savePack = () => request('pet-config', 'POST', { entry: 'pack', pets: [pet('alpha')] });
+  const before = [file, packFile].map((path) => readFileSync(path, 'utf8'));
+  assert.equal((await busyOnce(packFile, saveMain)).body.reason, 'generate-error');
+  assert.equal((await busyOnce(file, savePack)).body.reason, 'generate-error');
+  assert.equal((await saveMain()).body.reason, 'bad-request');
+  assert.equal((await savePack()).body.reason, 'bad-request');
+  assert.deepEqual(
+    [file, packFile].map((path) => readFileSync(path, 'utf8')),
+    before,
+  );
+});
+
+test('单宠物切换显示不丢弃因旧配置冲突被过滤的其它实例', async () => {
+  const original = JSON.stringify({ pets: [pet('alpha'), pet('pack-b')], note: 'keep' });
+  writeFileSync(packFile, original);
+  const change = await request('pet-display', 'POST', { id: 'pack-b', display: 'none' });
+  assert.equal(change.body.reason, 'bad-request');
+  assert.equal(readFileSync(packFile, 'utf8'), original);
+});
+
+test('独立版只给桌面实例发提醒，切换显示即更新目标，没有桌面窗时留空', async () => {
+  const target = async () => {
+    const state = (await request('state')).body as { sections: { hermesAlerts: { data: { petId: string } } } };
+    return state.sections.hermesAlerts.data.petId;
+  };
+  const pets = [pet('main'), { ...pet('alt'), display: 'desktop' }];
+  assert.ok((await request('config', 'PUT', { pets })).body.main);
+  assert.equal(await target(), 'alt');
+  await request('pet-display', 'POST', { id: 'main', display: 'both' });
+  assert.equal(await target(), 'main');
+  await request('config', 'PUT', { pets: [pet('main')] });
+  assert.equal(await target(), '');
+});
 
 test('concurrent display changes preserve both main pets', async () => {
   const results = await Promise.all([

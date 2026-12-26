@@ -9,7 +9,7 @@
  */
 import { after, before, beforeEach, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -150,6 +150,20 @@ describe('TodoStore —— 排序与并发', () => {
 });
 
 describe('TodoStore —— 坏文件', () => {
+  test('首次读取遇到临时 I/O 故障，恢复后新增仍保留原待办', async () => {
+    await makeStore().create({ text: '原待办', dueAt: null });
+    const next = makeStore();
+    renameSync(file, file + '.saved');
+    mkdirSync(file);
+    await assert.rejects(next.list());
+    await assert.rejects(next.create({ text: '不可写', dueAt: null }));
+    rmSync(file, { recursive: true });
+    renameSync(file + '.saved', file);
+    clock += 1;
+    await next.create({ text: '新增', dueAt: null });
+    assert.deepEqual((await makeStore().list()).map((t) => t.text).sort(), ['原待办', '新增']);
+  });
+
   test('JSON 坏掉时按空清单继续，并留一条告警', async () => {
     writeFileSync(file, '{ not json', 'utf8');
     const store = makeStore();

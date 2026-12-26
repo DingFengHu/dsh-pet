@@ -131,7 +131,8 @@ export interface OpenAiGrants {
 }
 
 // 页面就绪检查和金额解析必须识别同一种明细行，不能误认页头总额。
-const grantRow = /(\w{3} \d{1,2}, \d{4})\s+(\w[\w ]*?)\s+(?:US)?(\$[\d,.]+)\s*\/\s*(?:US)?(\$[\d,.]+)\s+(\w{3} \d{1,2}, \d{4}|-)/g;
+const grantRow =
+  /(\w{3} \d{1,2}, \d{4})\s+(\w[\w ]*?)\s+(?:US)?(\$[\d,.]+)\s*\/\s*(?:US)?(\$[\d,.]+)\s+(\w{3} \d{1,2}, \d{4}|-)/g;
 const money = (s: string): number => Number.parseFloat(s.replace(/[$,]/g, ''));
 const utcDay = (s: string): number | null => {
   const t = Date.parse(s + ' 00:00:00 UTC');
@@ -216,6 +217,18 @@ export async function readOpenAiGrants(cdpUrl: string): Promise<OpenAiGrants> {
 
 // ---------------------------------------------------------------- Codex API（OpenAI Admin）
 
+/** 第一笔赠额过期后无法从旧合计推断其余余额，保留费用，等重新读取明细。 */
+export function currentOpenAiCredit(data: ApiUsage, now = Date.now()): ApiUsage {
+  if (data.nextResetAt == null || data.nextResetAt > now) return data;
+  return {
+    ...data,
+    grantUsd: null,
+    remainingUsd: null,
+    nextResetAt: null,
+    creditError: ['赠送额度数据已过期', data.creditError].filter(Boolean).join('，'),
+  };
+}
+
 /**
  * OpenAI 原始数据 → 汇总。
  *
@@ -248,17 +261,20 @@ export function summarizeOpenAiKeys(
   }
   const keys = [...byKey.values()];
   const total = keys.reduce((s, k) => s + k.costUsd, 0) + other;
-  return {
-    keys,
-    totalCostUsd: total,
-    grantUsd: credit.grantUsd,
-    remainingUsd: credit.remainingUsd ?? Math.max(0, credit.grantUsd - total),
-    nextResetAt: credit.nextResetAt,
-    expiringUsd: null,
-    creditSource: credit.source,
-    ...(credit.error ? { creditError: credit.error } : {}),
-    updatedAt: now,
-  };
+  return currentOpenAiCredit(
+    {
+      keys,
+      totalCostUsd: total,
+      grantUsd: credit.grantUsd,
+      remainingUsd: credit.remainingUsd ?? Math.max(0, credit.grantUsd - total),
+      nextResetAt: credit.nextResetAt,
+      expiringUsd: null,
+      creditSource: credit.source,
+      ...(credit.error ? { creditError: credit.error } : {}),
+      updatedAt: now,
+    },
+    now,
+  );
 }
 
 /**
@@ -309,6 +325,9 @@ export function createCodexApiReader(
   };
   return async () => {
     const g = await grants();
+    const cycle = creditCycle(config.credits.codex.resetDay);
+    const expired = g.data?.nextResetAt != null && g.data.nextResetAt <= Date.now();
+    const cycleStart = !expired && g.data?.cycleStart != null ? g.data.cycleStart : cycle.cycleStart;
     let credit: {
       grantUsd: number;
       remainingUsd: number | null;
@@ -316,24 +335,21 @@ export function createCodexApiReader(
       source: string;
       error?: string;
     };
-    let cycleStart: number;
-    if (g.data && g.data.grantUsd > 0 && g.data.cycleStart) {
+    // 可用记录为空也是一次成功读取。只有从未获取过页面数据时才估算。
+    if (g.data) {
       credit = {
         grantUsd: g.data.grantUsd,
         remainingUsd: g.data.remainingUsd,
         nextResetAt: g.data.nextResetAt,
         source: 'openai-credit-grants',
       };
-      cycleStart = g.data.cycleStart;
     } else {
-      const cycle = creditCycle(config.credits.codex.resetDay);
       credit = {
         grantUsd: config.credits.codex.grantUsd,
         remainingUsd: null,
         nextResetAt: cycle.nextResetAt,
         source: 'config',
       };
-      cycleStart = cycle.cycleStart;
     }
     if (g.error) credit.error = g.error;
     const projects = arr((await get('/v1/organization/projects?limit=100')).data).map(obj);
@@ -429,28 +445,31 @@ export function summarizeClaudeConsole(raw: unknown, fallback: CreditFallback, n
   const active = arr(r.keys)
     .map(obj)
     .filter((k) => k.status === 'active' && !/\badmin\b/i.test(String(k.name ?? '')));
-  if (!active.length) throw new Error('Claude Console 没有在用的 API Key。');
+  if (!active.length && !arr(r.cost).length) throw new Error('Claude Console 没有在用的 API Key。');
   const byKey = new Map(
     active.map((k) => [
       String(k.id),
       { id: String(k.id), name: String(k.name ?? ''), costUsd: 0, requests: 0, tokens: 0 },
     ]),
   );
-  const keyOf = (row: Loose): KeyUsage | undefined => byKey.get(String(obj(row.group).api_key_id ?? row.api_key_id));
+  // 换 Key 后旧账仍属于本期，未列在业务 Key 里的行统一单列，组织合计与明细一致。
+  const other = { id: 'other', name: '已归档及其他', costUsd: 0, requests: 0, tokens: 0 };
+  const keyOf = (row: Loose) => byKey.get(String(obj(row.group).api_key_id ?? row.api_key_id)) ?? other;
+  let total = 0;
   for (const row of arr(r.cost).map(obj)) {
-    const key = keyOf(row) as { costUsd: number; requests: number } | undefined;
-    if (!key) continue;
     const c = row.cost ? obj(row.cost) : row;
-    key.costUsd += num(c.amount) / 100; // 美分（可带小数）
+    const amount = num(c.amount) / 100; // 美分（可带小数）
+    total += amount;
+    const key = keyOf(row);
+    key.costUsd += amount;
     key.requests += num(c.requests);
   }
   for (const row of arr(r.usage).map(obj)) {
-    const key = keyOf(row) as { tokens: number } | undefined;
-    if (!key) continue;
+    const key = keyOf(row);
     key.tokens += sumTokens(row.usage ? obj(row.usage) : row);
   }
   const keys = [...byKey.values()];
-  const total = keys.reduce((s, k) => s + k.costUsd, 0);
+  if (other.costUsd || other.requests || other.tokens) keys.push(other);
   const live = arr(r.grants)
     .map(obj)
     .map((g) => ({

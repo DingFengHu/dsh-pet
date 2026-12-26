@@ -23,14 +23,10 @@ const CLICK_SOUND_VOLUME = 0.5;
 const CLICK_SOUND_THROTTLE_MS = 100;
 let clickAudio = null;
 let lastClickSoundAt = 0;
-// 点击音效用最近一次的静音结论立刻响或不响，同时在后台刷新：现查进程要 0.6 秒，等它会听出延迟
-const CLICK_QUIET_MAX_AGE_MS = 30_000;
-let clickQuiet = null;
-let clickQuietAt = 0;
+// 悬停先预热宿主的 3 秒缓存。点击时复查，避免两层缓存叠加，剪映启动后漏响。
 const refreshClickQuiet = () => {
   if (!config || config.clickSoundEnabled !== true) return;
-  clickQuietAt = Date.now();
-  clickQuiet = S.isQuietNow();
+  void S.isQuietNow();
 };
 const playClickSound = () => {
   // 开关来自成品配置 main.clickSoundEnabled（renderer.js 的 loadConfig 带入）；缺失一律静音
@@ -38,12 +34,9 @@ const playClickSound = () => {
   const now = Date.now();
   if (now - lastClickSoundAt < CLICK_SOUND_THROTTLE_MS) return;
   lastClickSoundAt = now;
-  const stale = !clickQuiet || now - clickQuietAt > CLICK_QUIET_MAX_AGE_MS;
-  if (stale) refreshClickQuiet();
-  void clickQuiet.then((quiet) => {
-    if (!quiet) startClickAudio();
+  void S.isQuietNow().then((quiet) => {
+    if (!quiet && lastClickSoundAt === now && config?.clickSoundEnabled === true) startClickAudio();
   });
-  if (!stale) refreshClickQuiet();
 };
 const startClickAudio = () => {
   try {

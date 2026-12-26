@@ -1,18 +1,36 @@
 /** Hermes 提醒的共用 DOM 内容，持有单次确认请求，不隐藏条目、不改宿主快照。 */
 import { ROUTE_PATH } from './constants.ts';
-import { postAction } from './state.ts';
 import { safeHermesUrl, type HermesAlert, type HermesAlertPage, type HermesAlertPager } from './hermes-alerts.ts';
 import { stopAlertSpeech } from './voice.ts';
 import { MARKDOWN_LITE_CSS, markdownToCopy, renderMarkdownLite } from './markdown-lite.ts';
 
-/** 在途请求只活到 10 秒超时，切换待办或重挂面板不会重复确认。 */
-const pendingAcks = new Map<string, Promise<boolean>>();
+type AckResult = 'ok' | 'history-full' | 'failed';
 
-function acknowledge(baseUrl: string, id: string): Promise<boolean> {
+/** 在途请求只活到 10 秒超时，切换待办或重挂面板不会重复确认。 */
+const pendingAcks = new Map<string, Promise<AckResult>>();
+
+async function sendAck(baseUrl: string, id: string): Promise<AckResult> {
+  try {
+    const response = await fetch(baseUrl + '/hermes/ack', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) return 'failed';
+    const data = await response.json();
+    if (data?.ok === true) return 'ok';
+    return data?.ok === false && data.reason === 'hermes-history-full' ? 'history-full' : 'failed';
+  } catch {
+    return 'failed';
+  }
+}
+
+function acknowledge(baseUrl: string, id: string): Promise<AckResult> {
   const key = JSON.stringify([baseUrl, id]);
   const current = pendingAcks.get(key);
   if (current) return current;
-  const request = postAction(baseUrl + '/hermes/ack', { id }, AbortSignal.timeout(10000)).finally(() => {
+  const request = sendAck(baseUrl, id).finally(() => {
     pendingAcks.delete(key);
   });
   pendingAcks.set(key, request);
@@ -184,8 +202,10 @@ export function createHermesAlertPanel(options: {
   actions.append(open, prev, next, copy);
   el.append(title, message, status, actions);
   let page: HermesAlertPage | null = null;
-  let pending = false;
+  // 在途这批只认持续留在队列里的条目，离队后同 id 再出现属于下一次事件。
+  let pending: Set<string> | null = null;
   const acknowledged = new Set<string>();
+  const historyFull = new Set<string>();
   let error = '';
   let disposed = false;
   let renderedMessage: string | null = null;
@@ -205,8 +225,9 @@ export function createHermesAlertPanel(options: {
     el.addEventListener(name, (event) => event.stopPropagation(), { signal: controller.signal });
   }
   const isLast = (): boolean => !!page && page.index === page.count - 1;
-  /** 看过、还没确认成功的提醒。 */
-  const unconfirmed = (): string[] => options.pager.viewed().filter((id) => !acknowledged.has(id));
+  /** 只请求看过且仍可确认的条目，不重复提交宿主已明确拒绝的满额项。 */
+  const unconfirmed = (): string[] =>
+    options.pager.viewed().filter((id) => !acknowledged.has(id) && !historyFull.has(id));
   function paint(): void {
     if (!page || disposed) return;
     const { alert, index, count } = page;
@@ -219,16 +240,19 @@ export function createHermesAlertPanel(options: {
     }
     const done = isLast() && !unconfirmed().length;
     // 用户 2026-11-06 要求：不再显示数据新鲜度提示，只留确认失败/等待同步。
-    status.textContent = error || (done ? '已确认，等待同步' : '');
+    const full = historyFull.has(alert.id) || (done && historyFull.size > 0);
+    status.textContent = error || (full ? '确认记录已满，未确认的提醒已保留' : done ? '已确认，等待同步' : '');
     open.disabled = !safeHermesUrl(alert.url);
     prev.hidden = count < 2;
-    prev.disabled = pending || index === 0;
-    next.disabled = pending || done;
+    prev.disabled = !!pending || index === 0;
+    next.disabled = !!pending || done;
     next.textContent = pending ? '确认中…' : isLast() ? '知道了' : '下一条';
   }
   /** 换到另一条：清掉上一条的报错，正文回到开头。 */
   function show(to: HermesAlertPage | null): void {
     const changed = page?.alert.id !== to?.alert.id;
+    // 手动翻页、插队和撤回都在这里换页，连尚未合成完的上一条也要停。
+    if (changed && page) stopAlertSpeech(page.alert.id);
     page = to;
     if (changed) error = '';
     paint();
@@ -236,29 +260,31 @@ export function createHermesAlertPanel(options: {
   }
   function turn(delta: number): void {
     if (!page || pending) return;
-    // 翻走就别再念这一条（与「知道了」停播同一口径）。
-    stopAlertSpeech(page.alert.id);
     show(options.pager.move(delta));
     options.onNavigate?.();
   }
-  /** 把看过的逐条确认；宿主期间已自行移除的跳过；失败就停下，再点一次从那条继续。 */
+  /** 历史满额只影响需要永久记录的提醒，其余错误停下并允许重试。 */
   async function acknowledgeViewed(): Promise<void> {
     if (!page || pending || !unconfirmed().length) return;
     // 用户 2026-11-08 要求：点「知道了」立即停掉这一条的语音，不等确认请求回来。
     const current = page.alert.id;
     stopAlertSpeech(current);
-    pending = true;
+    pending = new Set(unconfirmed());
     error = '';
     paint();
     let ok = true;
-    for (const id of unconfirmed()) {
-      if (!options.pager.viewed().includes(id)) continue;
-      ok = await acknowledge(options.baseUrl ?? ROUTE_PATH, id);
-      if (!ok) break;
+    for (const id of pending) {
+      const result = await acknowledge(options.baseUrl ?? ROUTE_PATH, id);
+      if (!pending.has(id)) continue;
+      if (result === 'failed') {
+        ok = false;
+        break;
+      }
       // 快照可能比响应先到：已经移除的不记，免得同一 id 再来时被当成确认过。
-      if (options.pager.viewed().includes(id)) acknowledged.add(id);
+      if (result === 'history-full') historyFull.add(id);
+      else acknowledged.add(id);
     }
-    pending = false;
+    pending = null;
     if (page?.alert.id === current) error = ok ? '' : '确认失败，请重试';
     paint();
   }
@@ -313,12 +339,15 @@ export function createHermesAlertPanel(options: {
       const to = options.pager.sync(view.alerts);
       // 同一会话再次失败会用回同一个 id，离开过列表就不算确认过。
       const ids = new Set(view.alerts.map((alert) => alert.id));
+      if (pending) for (const id of pending) if (!ids.has(id)) pending.delete(id);
       for (const id of acknowledged) if (!ids.has(id)) acknowledged.delete(id);
+      for (const id of historyFull) if (!ids.has(id)) historyFull.delete(id);
       show(to);
       return page?.alert ?? null;
     },
     dispose(): void {
       disposed = true;
+      if (page) stopAlertSpeech(page.alert.id);
       if (copiedTimer) clearTimeout(copiedTimer);
       controller.abort();
       el.remove();

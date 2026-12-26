@@ -138,6 +138,8 @@ export function createStandaloneContext(options: StandaloneContextOptions): Stan
   const webServer = createWebServer(routes, portOf);
 
   const context: Record<string, unknown> = {
+    // 独立版只有桌面宠物，浏览器里的设置页不渲染提醒。
+    petDesktopOnly: true,
     effect: createEffectRunner(disposers, failures, logger),
     ...createServiceRegistry(services, () => context),
     /** 独立模式没有 DSH 会话事件：不订阅，工作状态保持空闲。 */

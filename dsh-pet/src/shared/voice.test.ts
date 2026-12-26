@@ -64,15 +64,17 @@ function stubFetch(options: { ok?: boolean; quiet?: boolean | 'down' } = {}): {
  * @param sink - 可选：每段音频开始播放时把它的 `volume` 记进来，用来断言音量。
  * @returns 还原函数。
  */
-function stubBrowser(sink?: { volumes: number[] }): () => void {
+function stubBrowser(sink?: { volumes: number[] }, autoEnd = true): () => void {
   const previousAudio = (globalThis as { Audio?: unknown }).Audio;
   const previousCreate = URL.createObjectURL;
   const previousRevoke = URL.revokeObjectURL;
   (globalThis as { Audio?: unknown }).Audio = class {
+    onended?: () => void;
     /** 与真实 Audio 同名的音量字段：被测代码写它，这里在 play 时取出。 */
     volume = 1;
     play(): Promise<void> {
       sink?.volumes.push(this.volume);
+      if (autoEnd) queueMicrotask(() => this.onended?.());
       return Promise.resolve();
     }
   };
@@ -216,6 +218,43 @@ describe('speechSlice —— 念的部分只取开头一段', () => {
 });
 
 describe('播放事件 —— 气泡靠它决定何时收起', () => {
+  test('play 已成功时气泡继续等，直到真实结束或音频报错才释放一次', async () => {
+    const fetchStub = stubFetch();
+    const restore = stubBrowser();
+    const events: string[] = [];
+    const off = subscribeVoiceUtterance((event) => events.push(event.kind));
+    let finish!: () => void;
+    let fail!: () => void;
+    (globalThis as { Audio: unknown }).Audio = class {
+      onended!: () => void;
+      onerror!: () => void;
+      async play() {
+        finish = this.onended;
+        fail = this.onerror;
+      }
+    };
+    try {
+      setSurface('desktop');
+      setVoiceConfig('', true);
+      for (const end of ['onended', 'onerror'] as const) {
+        events.length = 0;
+        playSayVoice({ text: '长语音', voiceTo: 'desktop' });
+        await flush();
+        assert.deepEqual(events, ['start']);
+        if (end === 'onended') finish();
+        else fail();
+        finish();
+        await flush();
+        assert.deepEqual(events, ['start', 'end']);
+        if (end === 'onerror') assert.equal(getVoiceState(), 'failed');
+      }
+    } finally {
+      off();
+      restore();
+      fetchStub.restore();
+    }
+  });
+
   test('念一句：报一次 start、一次 end，正文是气泡原文而不是截断文本', async () => {
     const events: VoiceUtteranceEvent[] = [];
     const fetchStub = stubFetch();
@@ -409,7 +448,7 @@ describe('speakAlert —— 推送气泡跟「语音播报」总开关走', () =
   test('点「知道了」：正在播的这一条立即暂停，别的提醒照播', async () => {
     const fetchStub = stubFetch();
     const sink = { volumes: [] as number[] };
-    const restoreBrowser = stubBrowser(sink);
+    const restoreBrowser = stubBrowser(sink, false);
     const paused: string[] = [];
     const AudioStub = (globalThis as { Audio: new (src: string) => object }).Audio;
     let counter = 0;
@@ -430,6 +469,8 @@ describe('speakAlert —— 推送气泡跟「语音播报」总开关走', () =
       assert.deepEqual(paused, ['a1'], '只停被确认的那一条');
       stopAlertSpeech('alert-1');
       assert.deepEqual(paused, ['a1'], '重复确认不再重复操作');
+      stopAlertSpeech('alert-2');
+      await flush();
     } finally {
       restoreBrowser();
       fetchStub.restore();

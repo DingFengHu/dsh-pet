@@ -5,8 +5,8 @@
  * （白名单重建 + 磁盘原值透传），但不重启桌面 Helper：发起的渲染端已就地生效，重启会让宠物闪一下。
  * @module dsh-pet/src/host/routes/config/voice
  */
-import { mkdir, writeFile } from 'node:fs/promises';
-import { readUserConfig, saveUserConfig, userConfigUnparsable } from '../../config.ts';
+import { readUserLayer, saveUserConfig } from '../../config.ts';
+import { writeConfigLayer } from './layer.ts';
 import { type RouteResult } from '../../http.ts';
 import type { PetRouteDeps, RouteInput } from '../types.ts';
 import { failResult, invalidJson, methodNotAllowed, okResult } from '../result.ts';
@@ -27,20 +27,25 @@ export async function setVoiceEnabledRoute(deps: PetRouteDeps, input: RouteInput
   if (typeof payload.enabled !== 'boolean') return failResult('bad-request', 'enabled 必须是布尔值');
   const { configPaths, userConfigPath, userRoot } = deps;
   // 损坏的用户层不能白名单重建（会静默丢掉文件里剩下的内容），让用户去设置页确认。
-  if (userConfigUnparsable(configPaths)) {
+  let layer;
+  try {
+    layer = readUserLayer(configPaths);
+  } catch {
+    return failResult('generate-error', '读取宠物配置失败，请重试');
+  }
+  if (layer.invalid) {
     return failResult('user-config-unparsable', '用户配置无法解析，请到设置页处理后再切换', {
       userFile: userConfigPath,
     });
   }
-  const existing = readUserConfig(configPaths);
+  const existing = layer.raw;
   if (!existing || !Array.isArray(existing.pets)) {
     return failResult('bad-request', '还没有用户配置，请先在设置页保存一次');
   }
   const clean = saveUserConfig({ ...existing, voiceEnabled: payload.enabled }, existing);
   if (!clean) return failResult('bad-request', '用户配置非法');
   try {
-    await mkdir(userRoot, { recursive: true });
-    await writeFile(userConfigPath, JSON.stringify(clean, null, 2), 'utf8');
+    await writeConfigLayer({ dir: userRoot, path: userConfigPath }, clean);
   } catch (e) {
     return failResult('generate-error', e instanceof Error ? e.message : String(e));
   }

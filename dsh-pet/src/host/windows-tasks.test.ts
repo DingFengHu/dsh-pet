@@ -1,7 +1,8 @@
 /** Windows 计划任务巡检：首轮基线、状态切换才提醒、固定只读脚本。 */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import fs, { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { execFile } from 'node:child_process';
@@ -102,6 +103,39 @@ test('checkOnce 推送事件、写状态，并支持配置额外排除', async (
   assert.match(e.text, /^结果码 0x00000002（2），运行于 /);
   const state = JSON.parse(await readFile(join(root, WINDOWS_TASKS_STATE_FILE), 'utf8'));
   assert.deepEqual(state.failing, ['Kofi']);
+});
+
+test('巡检状态暂时读不出时保留原基线，恢复后仍在失败的任务只报一次', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'wt-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const s = sink();
+  const file = join(root, WINDOWS_TASKS_STATE_FILE);
+  const check = (at: string, result: number) =>
+    checkOnce({ userRoot: root, sink: s, rows: [row('A', result, at), row('B', 1, at)] });
+  await check('t1', 0);
+  const before = await readFile(file, 'utf8');
+  const busy = t.mock.method(fs, 'readFile', async () => {
+    throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(check('t2', 1), { code: 'EBUSY' });
+  } finally {
+    busy.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal(await readFile(file, 'utf8'), before);
+  assert.equal(s.pushed.length, 0);
+  await check('t2', 1);
+  await check('t3', 1);
+  assert.deepEqual(
+    s.pushed.map((e) => e.key),
+    ['win:A:t2'],
+  );
+  await writeFile(file, '{broken');
+  await check('t4', 1);
+  assert.equal(s.pushed.length, 1);
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).failing, ['A', 'B']);
 });
 
 test('sink 失败时不推进状态，下一轮重推', async () => {

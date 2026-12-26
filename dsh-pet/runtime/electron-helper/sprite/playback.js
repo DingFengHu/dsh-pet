@@ -8,7 +8,7 @@
 'use strict';
 
 Object.assign(PetSprite.prototype, {
-  switchTo(next, nextOnce, playbackId, url) {
+  switchTo(next, nextOnce, requestedId, url) {
     if (!next) return;
     // 「当前在播哪一段」只在这里写：ended 分流、回空闲补丁、随机链避重都读它。
     // 交给调用方维护时 switchTo(x, false) 会留下过期值，events.js 判「是不是工作动画」就永远不成立。
@@ -22,18 +22,18 @@ Object.assign(PetSprite.prototype, {
         this.pendingSquash = false;
         this.startSquash(this.front === 0 ? this.videoA : this.videoB);
       }
-      // 这次点播的目标本来就在播（没换源但确实在播）→ 如实回 playing，否则调用方只能干等 timeout
-      if (playbackId) {
-        this.playback = playbackId;
-        this.reportPlayback(playbackId, 'playing');
-      }
+      // 复用的是尚未解码的加载任务。旧单已由宿主取消，新单等真正开始播放或失败时再回执。
+      if (requestedId) pending.playbackId = requestedId;
       return;
     }
-    const gen = ++this.gen;
-    this.pending = { anim: next, once: nextOnce, gen };
-    const target = this.front === 0 ? this.videoB : this.videoA;
-    const el = target;
+    if (pending) {
+      pending.cleanup();
+      if (pending.playbackId) this.reportPlayback(pending.playbackId, 'cancelled', 'superseded');
+    }
+    const el = this.front === 0 ? this.videoB : this.videoA;
     if (!el) return;
+    const gen = ++this.gen;
+    this.pending = { anim: next, once: nextOnce, gen, playbackId: requestedId };
     // 素材地址两条路：url 形态直接用第三方给的完整地址（宿主已把 scheme 卡在 http/https，
     // 不经 bridge、也不拼 BASE）；name 形态按「素材根 + 名字」拼。
     el.src = url || this.assetBase + encodeURIComponent(next) + (S.ANIMATION_EXT || '.webm');
@@ -46,6 +46,8 @@ Object.assign(PetSprite.prototype, {
     // 相同目标会被防重分支吞掉、不同目标靠 gen 覆盖，表现就是「点了没反应」。
     const loadGuard = (why) => {
       if (!this.pending || this.pending.gen !== gen) return;
+      const { playbackId } = this.pending;
+      this.pending.cleanup();
       this.pending = null;
       console.warn('[dsh-pet] 素材加载失败 pet=' + this.pet.id + ' anim=' + next + '：' + why + '（已释放本次切换）');
       // 播放回执：这一段没能播起来 → 如实回 failed（而不是让调用方干等到 timeout）
@@ -55,16 +57,11 @@ Object.assign(PetSprite.prototype, {
       }
     };
     const loadTimer = window.setTimeout(() => loadGuard('10s 超时'), 10000);
-    el.onerror = () => {
-      window.clearTimeout(loadTimer);
-      loadGuard('video error');
-    };
-    el.load();
+    el.onerror = () => loadGuard('video error');
     const onReady = () => {
-      el.removeEventListener('loadeddata', onReady);
-      window.clearTimeout(loadTimer);
-      el.onerror = null;
-      if (this.pending && this.pending.gen !== gen) return;
+      if (!this.pending || this.pending.gen !== gen) return;
+      const { playbackId } = this.pending;
+      this.pending.cleanup();
       const old = this.front === 0 ? this.videoA : this.videoB;
       el.classList.add('is-front');
       if (old && old !== el) {
@@ -99,7 +96,13 @@ Object.assign(PetSprite.prototype, {
       }
       if (this.pendingMove) this.startMoveDrive(el);
     };
+    this.pending.cleanup = () => {
+      el.removeEventListener('loadeddata', onReady);
+      window.clearTimeout(loadTimer);
+      el.onerror = null;
+    };
     el.addEventListener('loadeddata', onReady);
+    el.load();
     if (el.readyState >= 2) onReady();
   },
 

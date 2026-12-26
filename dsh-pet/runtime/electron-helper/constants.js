@@ -144,7 +144,7 @@ applyDeskGeometry({
 const ORIGIN = new URL(CONFIG.configUrl).origin;
 /** 宿主 /dsh-pet-7340 前缀：bridge 走自定义 scheme（主进程转发），否则 HTTP 直连宿主 */
 const BASE = BRIDGE ? 'dsh-pet-bridge://dsh-pet/dsh-pet-7340' : ORIGIN + '/dsh-pet-7340';
-const STATE_URL = BASE + '/state'; // 轮询统一状态 S：前端 1s 轮询的唯一数据源（工作状态/通知/说话）
+const STATE_URL = BASE + '/state'; // 长轮询统一状态 S（工作状态/通知/说话）
 const FOCUS_SESSION_URL = BASE + '/focus-session'; // 跳会话动作（POST，写 sections.focusSession；页面据此切过去）
 // 实况上报（渲染端 → 宿主，内部通道）：第三方用 GET /pose 读宿主存下的这份快照
 const POSE_REPORT_URL = BASE + '/pose/report';
@@ -152,8 +152,8 @@ const POSE_REPORT_URL = BASE + '/pose/report';
 // （到点读当前值推一次），否则第三方读到的永远是走位中途的位置，且没有任何报错。
 const POSE_THROTTLE_MS = 400;
 const BUBBLE_DURATION_MS = 10 * 1000; // 说话气泡展示时长（与浏览器一致：定时消失，与动画解耦）
-// /state 长轮询的挂起时长（与浏览器端同值）：宿主在版本没变时最多挂这么久，叶子一变立刻返回。
-const STATE_WAIT_MS = 1000;
+// 独立版直连本机，上限 10s 内留出余量；DSH 代理仍用原时长。写入状态会立刻唤醒。
+const STATE_WAIT_MS = OPEN_TARGET === 'standalone' ? 8000 : 1000;
 // 窗口四周外扩 = 该比例 × 宠物尺寸：为气泡与可能的弹窗预留显示空间，外扩区透明且点击穿透。
 const WINDOW_MARGIN_RATIO = 0.5;
 

@@ -1,7 +1,8 @@
 /** 外部收件目录：严格契约、成功才删、sink 失败保留。 */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtemp, readdir, writeFile } from 'node:fs/promises';
+import fs, { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { drainInbox, type ExternalAlertSink, type InboxEvent } from './pet-inbox.ts';
@@ -50,6 +51,37 @@ test('合法事件交给 sink 后删除，坏文件与 tmp 分开处理', async 
   );
   assert.deepEqual(sink.resolved, ['claude:s:1']);
   assert.deepEqual(await readdir(dir), ['.e.json.x.tmp']);
+});
+
+test('临时读取失败保留整批，已读到的 resolved 不抢先清掉尚未交付的决定', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'inbox-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const decision = join(dir, 'z.json');
+  await writeFile(decision, JSON.stringify(ok));
+  // 同一毫秒内回话也算已处理，不能让文件名排序把 resolved 排在前面。
+  await writeFile(join(dir, 'a.json'), JSON.stringify({ ...ok, kind: 'resolved', title: '', text: '' }));
+  const order: string[] = [];
+  const sink: ExternalAlertSink = {
+    push: async () => (order.push('decision'), 'shown'),
+    resolve: async () => (order.push('resolved'), 1),
+  };
+  const original = fs.readFile;
+  const busy = t.mock.method(fs, 'readFile', async (file: string, encoding: 'utf8') => {
+    if (file === decision) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    return original(file, encoding);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.equal(await drainInbox(dir, sink, 5), 0);
+    assert.deepEqual(order, []);
+    assert.deepEqual((await readdir(dir)).sort(), ['a.json', 'z.json']);
+  } finally {
+    busy.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal(await drainInbox(dir, sink, 5), 2);
+  assert.equal(await drainInbox(dir, sink, 5), 0);
+  assert.deepEqual(order, ['decision', 'resolved']);
 });
 
 test('sink 写盘失败时文件留到下一轮', async () => {

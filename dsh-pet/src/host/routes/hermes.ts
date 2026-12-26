@@ -1,5 +1,6 @@
 /** Hermes 本地确认路由，不向 Hermes 回答 approval 或发送消息。 */
 import { alertId } from '../hermes-policy.ts';
+import { HermesHistoryFullError } from '../hermes-alerts.ts';
 import { failResult, internalError, invalidJson, methodNotAllowed, okResult, payloadTooLarge } from './result.ts';
 import type { RouteHandler } from './types.ts';
 
@@ -27,7 +28,8 @@ export const handleHermesRoutes: RouteHandler = async (deps, { rest, method, bod
     if (!deps.hermesAlerts || !(await deps.hermesAlerts.ack((raw as { id: string }).id)))
       return failResult('bad-request', 'Hermes 提醒不存在');
     return okResult({ ok: true });
-  } catch {
+  } catch (cause) {
+    if (cause instanceof HermesHistoryFullError) return failResult('hermes-history-full', '提醒确认记录已满');
     return internalError();
   }
 };

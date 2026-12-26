@@ -11,6 +11,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
 
 // 包根目录（scripts/ 的上一级）
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -114,9 +115,15 @@ const client = readFileSync(join(ROOT, 'lib', 'client.js'), 'utf8');
 client.includes('__ModuleLoader__.load')
   ? ok('client bundle shell OK')
   : fail('client.js missing __ModuleLoader__.load');
-const exportsPlugin =
-  /exports\.(apply|inject|name)/.test(client) || /module\.exports\s*=\s*\{[^}]*apply[^}]*inject[^}]*name/.test(client);
-exportsPlugin ? ok('client exports apply/inject/name') : fail('client.js missing apply/inject/name exports');
+// 打包器可能把局部 module 改名。按宿主约定运行工厂，检查真实返回值，不挂载界面。
+let plugin;
+const load = ({ id, factory }) => {
+  if (id === 'dsh-pet') plugin = factory(() => ({}));
+};
+runInNewContext(client, { window: { __ModuleLoader__: { load } } }, { timeout: 5000 });
+if (typeof plugin?.apply === 'function' && Array.isArray(plugin.inject) && plugin.name === 'pet')
+  ok('client exports apply/inject/name');
+else fail('client.js missing apply/inject/name exports');
 
 // 两项声明缺任一个都装不进宿主：bundle 声明决定挂载声明，client 声明决定浏览器半侧注入。
 const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));

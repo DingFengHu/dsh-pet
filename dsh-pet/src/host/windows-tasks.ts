@@ -109,10 +109,17 @@ export function diffTasks(
 }
 
 async function readState(file: string): Promise<WatchState | null> {
+  let raw: string;
   try {
-    return stateSchema.parse(JSON.parse(await readFile(file, 'utf8')));
+    raw = await readFile(file, 'utf8');
   } catch (cause) {
     if ((cause as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    // 暂时读不到不是首次巡检；保留原基线，下一轮继续比较。
+    throw cause;
+  }
+  try {
+    return stateSchema.parse(JSON.parse(raw));
+  } catch {
     // 损坏状态当首轮重建基线，宁可漏一次也不批量翻旧账。
     return null;
   }

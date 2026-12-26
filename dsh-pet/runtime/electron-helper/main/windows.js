@@ -246,7 +246,11 @@ function createWindows({
     win.on('closed', () => {
       stopPointerFallback();
       stopTopmostWatchdog();
-      windows.delete(pet.id);
+      // 重建后旧窗的延迟 closed 不能清掉同 ID 的新窗或其碰撞状态。
+      if (windows.get(pet.id) === win) {
+        windows.delete(pet.id);
+        if (petStates.delete(pet.id)) broadcastPetStates();
+      }
       lastRequestedBounds.delete(win.id);
       winMargins.delete(win.id);
       windowIgnore.delete(win.id);
@@ -286,11 +290,16 @@ function createWindows({
     };
   }
 
-  /** 按 DSH_PET_PETS 建齐所有窗口。 */
+  /** 只补齐桌面清单中缺失的窗口。过滤前已确定 pet.index，补窗不会串到别的宠物。 */
   function createPetWindows() {
+    const missing = petsFromEnv().filter(({ id }) => {
+      const current = windows.get(id);
+      return !current || current.isDestroyed();
+    });
+    if (!missing.length) return;
     const geo = deskGeometry();
     const scale = dpi.petScale();
-    for (const pet of petsFromEnv()) windows.set(pet.id, createPetWindow(pet, geo, scale));
+    for (const pet of missing) windows.set(pet.id, createPetWindow(pet, geo, scale));
     startTaskbarWatchdog();
   }
 
@@ -302,6 +311,8 @@ function createWindows({
    * 双进程模式靠重启进程达成同一目的，不调它。
    */
   function closeAllPetWindows() {
+    // 整批关闭时无需逐只向即将销毁的窗口广播。
+    petStates.clear();
     for (const win of windows.values()) {
       try {
         win.destroy();

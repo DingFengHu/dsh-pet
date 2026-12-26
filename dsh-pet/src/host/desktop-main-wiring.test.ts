@@ -16,7 +16,11 @@ import { test } from 'node:test';
 const require = createRequire(import.meta.url);
 
 /** 替身 electron：任意未实现的方法都当空函数，避免逐个补齐。 */
-function createFakeElectron(created: Array<{ loaded?: { file: string } }>): unknown {
+function createFakeElectron(
+  created: Array<{ loaded?: { file: string } }>,
+  events: Map<string, () => void>,
+  opened: string[],
+): unknown {
   const noop = (): void => {};
   const makeWindow = (): unknown => {
     const win = {
@@ -42,6 +46,7 @@ function createFakeElectron(created: Array<{ loaded?: { file: string } }>): unkn
   };
   const plain = {
     app: {
+      on: (name: string, callback: () => void) => events.set(name, callback),
       whenReady: () => Promise.resolve(),
       getPath: () => tmpdir(),
       getAppPath: () => process.cwd(),
@@ -60,7 +65,12 @@ function createFakeElectron(created: Array<{ loaded?: { file: string } }>): unkn
     Tray: function Tray() {
       return new Proxy({}, { get: () => noop });
     },
-    nativeImage: { createFromPath: () => ({ resize: () => ({}) }) },
+    shell: {
+      openExternal: async (url: string) => {
+        opened.push(url);
+      },
+    },
+    nativeImage: { createFromPath: () => ({ isEmpty: () => false, resize: () => ({ setTemplateImage: noop }) }) },
     screen: {
       getPrimaryDisplay: () => display,
       getAllDisplays: () => [display],
@@ -76,8 +86,16 @@ function createFakeElectron(created: Array<{ loaded?: { file: string } }>): unkn
   });
 }
 
-test('给定一只宠物：主进程会建窗，并加载存在的 index.html', async () => {
+test('独立应用按配置建窗，只有无窗口无托盘时再次双击才打开设置', async (t) => {
   const created: Array<{ loaded?: { file: string } }> = [];
+  const events = new Map<string, () => void>();
+  const opened: string[] = [];
+  const hooks = globalThis as { __dshPetRebuildUi?: () => Promise<void> };
+  const originalHook = hooks.__dshPetRebuildUi;
+  const origin = 'http://127.0.0.1:1234';
+  const settings = origin + '/standalone-ai/#token=fake';
+  const main = { pets: [{ id: 'main', display: 'desktop' }], trayEnabled: false };
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ main }));
   const originalLoad = (Module as unknown as { _load: (...args: unknown[]) => unknown })._load;
   const originalSetInterval = globalThis.setInterval;
   const originalEnv = { ...process.env };
@@ -87,19 +105,44 @@ test('给定一只宠物：主进程会建窗，并加载存在的 index.html', 
     request: unknown,
     ...rest: unknown[]
   ) {
-    if (request === 'electron') return createFakeElectron(created);
+    if (request === 'electron') return createFakeElectron(created, events, opened);
     return originalLoad.call(this, request, ...rest);
   };
   process.env.DSH_PET_PETS = JSON.stringify([{ id: 'main', size: 462 }]);
   process.env.DSH_PET_ELECTRON_PATH = process.execPath;
   delete process.env.DSH_PET_BRIDGE;
-  delete process.env.DSH_PET_APP_MODE;
+  process.env.DSH_PET_FORCE_DSF = '0';
+  process.env.DSH_PET_APP_MODE = '1';
+  process.env.DSH_PET_IN_PROCESS = '1';
+  process.env.DSH_PET_SITE_URL = settings;
+  process.env.DSH_PET_CONFIG_URL = origin + '/dsh-pet-7340/config';
 
   try {
     require(fileURLToPath(new URL('../../runtime/electron-helper/main.js', import.meta.url)));
     // whenReady 的回调是微任务链：等一拍宏任务让它跑完
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((resolve) => setImmediate(resolve));
+    const launch = events.get('second-instance');
+    const rebuild = hooks.__dshPetRebuildUi;
+    assert.ok(launch && rebuild);
+    launch();
+    assert.deepEqual(opened, [], '有窗口时直接召回');
+    process.env.DSH_PET_PETS = '[]';
+    main.pets[0].display = 'none';
+    main.trayEnabled = true;
+    await rebuild();
+    launch();
+    assert.deepEqual(opened, [], '仅有托盘时保留托盘入口');
+    main.trayEnabled = false;
+    await rebuild();
+    assert.deepEqual(opened, [], '用户改配置不会主动弹出浏览器');
+    launch();
+    assert.deepEqual(opened, [settings]);
+    process.env.DSH_PET_SITE_URL = 'http://127.0.0.1:9999/standalone-ai/';
+    launch();
+    assert.deepEqual(opened, [settings], '忽略不同源的设置地址');
   } finally {
+    if (originalHook) hooks.__dshPetRebuildUi = originalHook;
+    else delete hooks.__dshPetRebuildUi;
     (Module as unknown as { _load: (...args: unknown[]) => unknown })._load = originalLoad;
     globalThis.setInterval = originalSetInterval;
     process.env = originalEnv;

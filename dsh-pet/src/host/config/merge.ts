@@ -68,9 +68,17 @@ function mergePets(
   seenIds: Set<string>,
 ): Record<string, unknown>[] {
   const basePet: Record<string, unknown> = basePets[0] ?? {};
+  // 默认实例也要参与全局查重，尤其是主层不存在、扩展包全部冲突时。
+  const defaults = () =>
+    basePets.filter((pet) => {
+      const id = String(pet.id);
+      if (seenIds.has(id)) return false;
+      seenIds.add(id);
+      return true;
+    });
   if (!Array.isArray(raw) || raw.length === 0) {
     warnOnce(`${label}:pets`, `「${label}」的 pets 缺失或为空，已取默认宠物列表`);
-    return basePets;
+    return defaults();
   }
   const out: Record<string, unknown>[] = [];
   for (const item of raw) {
@@ -79,7 +87,7 @@ function mergePets(
   }
   if (out.length === 0) {
     warnOnce(`${label}:pets`, `「${label}」的 pets 全部被跳过（id 非法/重复/冲突），已取默认宠物列表`);
-    return basePets;
+    return defaults();
   }
   return out;
 }

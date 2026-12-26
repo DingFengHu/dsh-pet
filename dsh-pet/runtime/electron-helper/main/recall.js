@@ -61,13 +61,14 @@ function createRecall({ petWindows, topmostLevel, onChange }) {
     if (wins.length === 0 || wins.some((win) => win.webContents.isCrashed())) {
       console.error('[dsh-pet-desktop-helper] recall: pet window or renderer is gone, rebuilding windows');
       petWindows.closeAll();
-      petWindows.create();
     } else {
       for (const win of wins) {
         surface(win);
         win.webContents.send('pet:go-home');
       }
     }
+    // 也处理部分窗口已经消失的情形。create 只补桌面清单中缺失的窗口。
+    petWindows.create();
     hidden = false;
     changed();
   }

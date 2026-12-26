@@ -207,10 +207,7 @@ export function speakAlert(text: string, key = ''): void {
   if (!text || surface !== 'desktop') return;
   const playback: AlertPlayback = { key, controller: new AbortController(), release: null };
   alertPlaybacks.add(playback);
-  void speakIfEnabled(text, playback).finally(() => {
-    // 没拿到音频（关着、失败、被停）就到此为止；拿到了则由播完回调移出。
-    if (!playback.release) alertPlaybacks.delete(playback);
-  });
+  void speakIfEnabled(text, playback).finally(() => alertPlaybacks.delete(playback));
 }
 
 /**
@@ -316,8 +313,7 @@ async function speakIfEnabled(text: string, playback?: AlertPlayback): Promise<v
 /** 请求合成并播放；任何一步失败都落到 `failed`（气泡上留一个静音喇叭，而不是干脆没图标）。 */
 async function speak(text: string, playback?: AlertPlayback): Promise<void> {
   const stopped = (): boolean => playback?.controller.signal.aborted === true;
-  /** 音频就绪后才有：释放 blob 并移出在途集合；play() 被拒时也靠它收尾。 */
-  let finish: (() => void) | null = null;
+  let objectUrl: string | undefined;
   try {
     const response = await fetch(voiceBase + '/voice/speak', {
       method: 'POST',
@@ -339,36 +335,32 @@ async function speak(text: string, playback?: AlertPlayback): Promise<void> {
       setVoiceState('idle');
       return;
     }
-    const objectUrl = URL.createObjectURL(blob);
+    objectUrl = URL.createObjectURL(blob);
     const audio = new Audio(objectUrl);
     audio.volume = voiceVolume;
-    const done = (): void => {
-      URL.revokeObjectURL(objectUrl);
-      if (playback) alertPlaybacks.delete(playback);
-    };
-    finish = done;
-    // 播完或出错都要释放，否则每句留一个 blob 引用
-    audio.onended = done;
-    audio.onerror = done;
-    if (playback) {
-      // 只停声音、不改共享的 voiceState：碎碎念角标可能正显示别的句子的状态。
-      playback.release = () => {
-        audio.pause();
-        done();
-      };
-    }
-    // 音频就绪即置 ready：喇叭表示「这句有语音」，不跟播放进度绑定
-    setVoiceState('ready');
-    await audio.play();
+    // play() 完成只代表开始播放。真正播完、出错、被停时才通知气泡收尾。
+    await new Promise<void>((resolve, reject) => {
+      audio.onended = () => resolve();
+      audio.onerror = () => reject(new Error('audio playback failed'));
+      if (playback) {
+        playback.release = () => {
+          audio.pause();
+          resolve();
+        };
+      }
+      setVoiceState('ready');
+      if (stopped()) return resolve();
+      void audio.play().catch(reject);
+    });
   } catch {
     /* 含超时：气泡已经显示，失败也不能反过来打断渲染，只把图标换成静音喇叭；被用户停掉不算失败 */
     if (stopped()) {
       setVoiceState('idle');
       return;
     }
-    // play() 被拒（自动播放策略、设备故障）不一定触发 onerror：这里补一次收尾，免得条目和 blob 一直挂着。
-    finish?.();
     setVoiceState('failed');
+  } finally {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
   }
 }
 
