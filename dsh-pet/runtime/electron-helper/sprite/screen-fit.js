@@ -27,7 +27,7 @@ Object.assign(PetSprite.prototype, {
 
   /**
    * 按宠物中心所在的屏调整缩放；切换了返回 true。
-   * 判定用中心点，锚定用脚底中点：上下叠放的屏缝处缩放后中心只会往脚底方向移，不会来回翻转。
+   * 按中心选屏，按脚底锚定。若调整后中心会回到另一档缩放的屏，先保持当前比例。
    */
   fitScreenScale() {
     if (!(CONFIG.refScreenPx > 0) || !LAST_GEO || !this.pos) return false;
@@ -35,17 +35,20 @@ Object.assign(PetSprite.prototype, {
     if (!this.screenFitIdle()) return false;
     const F = window.PetScreenFit;
     const panels = Array.isArray(LAST_GEO.panels) && LAST_GEO.panels.length > 0 ? LAST_GEO.panels : LAST_GEO.areas;
-    const target = F.targetScaleAt({
-      baseScale: CONFIG.baseScale,
-      panels,
-      refPx: CONFIG.refScreenPx,
-      x: toScreen(VIEW.x + this.pos.x + this.halfW),
-      y: toScreen(VIEW.y + this.pos.y + this.halfH),
-    });
-    if (!(target > 0) || Math.abs(target - CONFIG.scale) < SCREEN_FIT_EPSILON) return false;
     // 脚底中点（物理像素）在换算前取：换完比例后它要原地不动
     const anchorX = toScreen(VIEW.x + this.pos.x + this.halfW);
     const anchorY = toScreen(VIEW.y + this.pos.y + this.winH);
+    const scaleAt = (x, y) => F.targetScaleAt({ baseScale: CONFIG.baseScale, panels, refPx: CONFIG.refScreenPx, x, y });
+    const target = scaleAt(anchorX, toScreen(VIEW.y + this.pos.y + this.halfH));
+    if (!(target > 0) || Math.abs(target - CONFIG.scale) < SCREEN_FIT_EPSILON) return false;
+    // 按 sendBounds 的取整规则预演新中心，避免上下骑缝时每 500ms 大小翻转。
+    const projectedCenter = (anchor, origin, offset, half) =>
+      origin + (Math.round((anchor - origin) / target - offset) + half) * target;
+    const nextScale = scaleAt(
+      projectedCenter(anchorX, LAST_GEO.hull.x, this.halfW, this.halfW),
+      projectedCenter(anchorY, LAST_GEO.hull.y, this.winH, this.halfH),
+    );
+    if (nextScale > 0 && Math.abs(nextScale - target) >= SCREEN_FIT_EPSILON) return false;
     CONFIG.scale = target;
     window.petBridge.setZoom(target);
     if (!applyDeskGeometry(LAST_GEO)) return false;

@@ -3,7 +3,7 @@
  * 系统托盘：桌面模式的显示开关、「位置复原」「隐藏/显示宠物」与「退出」入口。
  *
  * 托盘是桌面模式唯一不进浏览器的入口——某只宠物改成 web/none 后窗口与右键菜单一起消失，
- * 只有托盘还能把它切回来。菜单是静态的：切换 display 后宿主会重启本进程，新进程按新配置重建。
+ * 只有托盘还能把它切回来。独立应用不重启进程，需要在重建窗口时同步图标和菜单。
  * @module dsh-pet/runtime/electron-helper/main/tray
  */
 
@@ -48,6 +48,7 @@ function createTray({
     display === 'both' ? 'web' : display === 'web' ? 'both' : display === 'desktop' ? 'none' : 'desktop';
 
   let tray = null;
+  let revision = 0;
 
   /** 写回某只宠物的 display：宿主写完配置会重启本进程，响应可能永远不回（同 sprite.js 的 setPetDisplay） */
   function traySetPetDisplay(id, display) {
@@ -93,15 +94,11 @@ function createTray({
    * 独立成函数是为了应用模式的重建：那边改 display 只重建窗口、不重启进程，
    * 勾选状态得靠这里重读一次刷新，否则菜单和配置对不上。
    */
-  async function buildMenu() {
-    const template = await buildTemplate();
-    return template === null ? null : Menu.buildFromTemplate(template);
-  }
-
-  /** 菜单模板（buildMenu 与自绘菜单 popupMenu 共用）；null 同 buildMenu。 */
   async function buildTemplate() {
     const resp = await hostRequest('GET', petRoute + '/config');
-    const merged = JSON.parse(resp.body || '{}');
+    if (resp.status >= 400) throw new Error('config HTTP ' + resp.status);
+    const merged = JSON.parse(resp.body);
+    if (merged?.ok === false) throw new Error('config unavailable'); // 业务错误也会返回 HTTP 200，保留原图标
     // 托盘开关（main 条目的 trayEnabled）：只有显式 false 才不建，缺失或写坏时保持建，
     // 免得一份老配置或一个错值让托盘无声消失。与下面的 pets 取自同一份成品配置。
     if (merged && merged.main && merged.main.trayEnabled === false) return null;
@@ -155,65 +152,64 @@ function createTray({
   /** 自绘菜单：每次右键现读配置拼模板再弹出，文字与勾选永远是当下的。 */
   async function popUpOwnMenu() {
     try {
+      const current = tray;
       const template = await buildTemplate();
-      if (template !== null) popupMenu.show(template);
+      if (current && current === tray && template !== null) popupMenu.show(template);
     } catch (e) {
       console.error('[dsh-pet-desktop-helper] tray menu build failed:', String(e && e.message ? e.message : e));
     }
   }
 
   /**
-   * 建托盘：列出配置里全部宠物（含 display 为 web/none 的——它们当前勾是空的，点一下就能送回来，
+   * 同步托盘：列出配置里全部宠物（含 display 为 web/none 的——它们当前勾是空的，点一下就能送回来，
    * 这是托盘相对宠物右键菜单的增量）。勾 = 当前 display 含 desktop/both。
    */
-  async function startTray() {
+  async function syncTray() {
+    const current = ++revision;
     try {
       // 请求行要携带回调 URL，而端口在 startBridgeCallback 的 listen 回调里才有值（最多等 2s）
       for (let i = 0; isBridge && !callbackUrl() && i < 100; i += 1) {
         await new Promise((r) => setTimeout(r, 20));
       }
-      const menu = await buildMenu();
-      if (menu === null) return;
-      tray = new Tray(trayIcon());
-      tray.setToolTip('dsh-pet 桌面宠物');
-      if (popupMenu) {
-        // 自绘菜单（Windows）：不挂 Electron 菜单，右键自己弹；字号随宠物缩放，见 tray-menu-window.js
-        tray.on('right-click', () => void popUpOwnMenu());
-        return;
+      const template = await buildTemplate();
+      if (current !== revision) return; // 旧请求晚到，不能覆盖更新的配置或在退出时重新建图标
+      if (template === null) return destroyTray();
+      if (!tray) {
+        tray = new Tray(trayIcon());
+        tray.setToolTip('dsh-pet 桌面宠物');
+        if (popupMenu) {
+          // 自绘菜单（Windows）：不挂 Electron 菜单，右键自己弹；字号随宠物缩放，见 tray-menu-window.js
+          tray.on('right-click', () => void popUpOwnMenu());
+        } else if (platform.leftClickPopsMenu) {
+          tray.on('click', () => tray.popUpContextMenu());
+        }
       }
-      tray.setContextMenu(menu);
-      // Windows 上 setContextMenu 只接管右键，左键默认什么都不做（macOS 相反：左键即弹菜单）
-      if (platform.leftClickPopsMenu) tray.on('click', () => tray.popUpContextMenu());
+      if (!popupMenu) tray.setContextMenu(Menu.buildFromTemplate(template));
     } catch (e) {
-      console.error('[dsh-pet-desktop-helper] tray init failed:', String(e && e.message ? e.message : e));
+      console.error('[dsh-pet-desktop-helper] tray sync failed:', String(e && e.message ? e.message : e));
     }
   }
 
-  /** 重读配置并刷新菜单勾选；没建托盘时什么都不做（应用模式重建窗口后调用）。 */
-  async function refreshTray() {
-    if (!tray || popupMenu) return; // 自绘菜单每次右键现拼，无需刷新
+  function destroyTray() {
+    revision++;
+    if (!tray) return;
+    popupMenu?.close?.();
     try {
-      const menu = await buildMenu();
-      if (menu !== null) tray.setContextMenu(menu);
+      tray.destroy();
     } catch (e) {
-      console.error('[dsh-pet-desktop-helper] tray refresh failed:', String(e && e.message ? e.message : e));
+      console.error('[dsh-pet-desktop-helper] tray destroy failed:', String(e && e.message ? e.message : e));
     }
+    tray = null;
   }
 
   return {
-    start: startTray,
-    refresh: refreshTray,
-    exists: () => tray !== null,
-    destroy() {
-      if (popupMenu && typeof popupMenu.close === 'function') popupMenu.close(); // 开着的自绘菜单一起关
-      if (!tray) return;
-      try {
-        tray.destroy();
-      } catch (e) {
-        console.error('[dsh-pet-desktop-helper] tray destroy failed:', String(e && e.message ? e.message : e));
-      }
-      tray = null;
+    start: syncTray,
+    refresh: syncTray,
+    refreshMenu() {
+      if (tray && !popupMenu) void syncTray(); // 自绘菜单每次右键现拼，隐藏/显示无需重读
     },
+    exists: () => tray !== null,
+    destroy: destroyTray,
   };
 }
 

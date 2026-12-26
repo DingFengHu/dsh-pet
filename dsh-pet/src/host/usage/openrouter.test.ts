@@ -176,7 +176,7 @@ test('OpenRouter 面板：真实脚本显示余额、限额周期及无限额，
   runInNewContext(
     script +
       `
-    snap.codexApi = { data: { totalCostUsd: 2, keys: [] } };
+    snap.codexApi = { data: { totalCostUsd: 2, grantUsd: 0, remainingUsd: 0, keys: [] } };
     snap.claudeApi = { data: { totalCostUsd: 3, keys: [] } };
     snap.openrouter = { data: fixture };
     render();
@@ -184,6 +184,14 @@ test('OpenRouter 面板：真实脚本显示余额、限额周期及无限额，
     context,
   );
   const text = get('body').text();
+  assert.match(text, /Codex API[^$]*\$0\.00/);
+  runInNewContext(
+    `snap.codexApi.data = { ...snap.codexApi.data, creditSource: 'openai-credit-grants',
+      nextResetAt: 1, remainingUsd: 195, grantUsd: 200 }; render();`,
+    context,
+  );
+  assert.match(get('body').text(), /Codex API[^$]*—.*过期/);
+  assert.doesNotMatch(get('body').text(), /\$195/);
   assert.match(text, /OpenRouter · Jev/);
   assert.doesNotMatch(text, /AUTO/);
   assert.match(text, /\$17\b/);

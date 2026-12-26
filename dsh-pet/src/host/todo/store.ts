@@ -174,10 +174,10 @@ export class TodoStore {
     try {
       raw = await readFile(this.file, 'utf8');
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        this.log.warn?.(`[dsh-pet] 待办文件读取失败，按空清单继续：${messageOf(error)}`);
-      }
-      return [];
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      // 读取失败时让缓存保持未加载，避免下一次新增覆盖磁盘上的整份清单。
+      this.log.warn?.(`[dsh-pet] 待办文件读取失败，下次操作重试：${messageOf(error)}`);
+      throw error;
     }
     try {
       return parseTodoFile(JSON.parse(raw));

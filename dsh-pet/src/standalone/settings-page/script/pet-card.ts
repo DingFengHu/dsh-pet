@@ -28,7 +28,8 @@ function addPet() {
   const list = currentPets();
   let index = list.length + 1;
   let id = (state.entry === 'main' ? 'pet-' : '') + index;
-  while (list.some((pet) => pet.id === id)) {
+  const taken = new Set(Object.values(state.pets).flat().map((pet) => pet.id));
+  while (taken.has(id)) {
     index += 1;
     id = (state.entry === 'main' ? 'pet-' : '') + index;
   }

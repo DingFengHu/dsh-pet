@@ -63,16 +63,26 @@ class SnapshotTests(unittest.TestCase):
             self.assertEqual(endpoint.api_origin, "http://127.0.0.1:9120")
             yield Client()
 
+        history_requests = []
+
         def get(bound_home, bound_endpoint, path, profile):
             self.assertEqual(bound_home, home)
             self.assertEqual(profile, "default")
             if path == "/api/cron/jobs":
                 return [{"id": "job-1", "name": "字幕日更", "last_status": "ok", "prompt": "DO_NOT_EXPORT",
+                         "last_run_at": "2026-11-05T20:00:00Z",
                          "canonical_completions": ["DO_NOT_EXPORT", "exact-completion"],
                          "last_error": None, "last_delivery_error": "",
                          "last_failure": {"at": "2026-11-05T20:00:00Z", "detail": "来源被拦"}},
                         {"id": "job-2", "name": "DO_NOT_EXPORT", "last_status": "ok", "prompt": "DO_NOT_EXPORT",
-                         "last_error": "DO_NOT_EXPORT"}]
+                         "last_error": "DO_NOT_EXPORT"},
+                        {"id": "old", "last_status": "ok", "last_run_at": "2026-11-06T20:00:00Z",
+                         "last_failure": {"at": "2026-11-05T20:00:00Z", "detail": "旧失败"},
+                         "canonical_completions": ["new"]},
+                        {"id": "no-id", "last_status": "error", "last_run_at": "2026-11-06T20:00:00Z"},
+                        {"id": "delivery", "last_status": "delivery_failed", "last_run_at": "2026-11-06T20:00:00Z",
+                         "last_failure": {"at": "2026-11-05T20:00:00Z"}, "canonical_completions": ["new"]}]
+            history_requests.append(path)
             return {"runs": [{"id": "local-cron", "cron_execution_id": "exact-completion", "started_at": 1, "error": "DO_NOT_EXPORT"},
                              {"id": "cron_output:job-1:exec:2", "cron_execution_id": "exec:2", "title": "DO_NOT_EXPORT"}]}
 
@@ -91,6 +101,8 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual({k: result["jobs"][0].get(k) for k in ("name", "failure_detail", "last_error", "last_delivery_error")},
                          {"name": "字幕日更", "failure_detail": "来源被拦", "last_error": None, "last_delivery_error": None})
         self.assertNotIn("name", result["jobs"][1])
+        self.assertEqual(result["jobs"][2]["failure_detail"], "旧失败")
+        self.assertEqual(history_requests, ["/api/cron/jobs/job-1/runs?limit=5", "/api/cron/jobs/delivery/runs?limit=5"])
         self.assertEqual(result["jobs"][0]["canonical_completions"], ["exact-completion"])
         self.assertEqual([r["cron_execution_id"] for r in result["runs"][0]["runs"]], ["exact-completion", "exec:2"])
         self.assertEqual(result["jobs"][0]["last_failure_at"], "2026-11-05T20:00:00Z")

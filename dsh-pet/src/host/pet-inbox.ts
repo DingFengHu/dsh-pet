@@ -54,9 +54,17 @@ export async function drainInbox(dir: string, sink: ExternalAlertSink, now = Dat
   const ready: { path: string; event: InboxEvent }[] = [];
   for (const name of names.slice(0, BATCH)) {
     const path = join(dir, name);
+    let raw: string | undefined;
     try {
-      if ((await stat(path)).size > FILE_LIMIT) throw new Error('too-large');
-      const event = inboxEventSchema.parse(JSON.parse(await readFile(path, 'utf8')));
+      if ((await stat(path)).size <= FILE_LIMIT) raw = await readFile(path, 'utf8');
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      // 读不到的文件可能比 ready 里的 resolved 更早。整批暂停，下一轮重新按时间排序。
+      return done;
+    }
+    try {
+      if (raw === undefined) throw new Error('too-large');
+      const event = inboxEventSchema.parse(JSON.parse(raw));
       if (now - event.at > MAX_AGE_MS[event.kind]) throw new Error('stale');
       ready.push({ path, event });
     } catch {
@@ -65,7 +73,12 @@ export async function drainInbox(dir: string, sink: ExternalAlertSink, now = Dat
     }
   }
   // 按事件时间处理：“用户已回话”必须排在它要清掉的决定之后；sink 失败就停下，保持顺序到下轮。
-  ready.sort((left, right) => left.event.at - right.event.at || left.path.localeCompare(right.path));
+  ready.sort(
+    (left, right) =>
+      left.event.at - right.event.at ||
+      Number(left.event.kind === 'resolved') - Number(right.event.kind === 'resolved') ||
+      left.path.localeCompare(right.path),
+  );
   for (const { path, event } of ready) {
     try {
       if (event.kind === 'resolved') await sink.resolve(event.source, event.session!, event.at);

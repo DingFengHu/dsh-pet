@@ -15,6 +15,7 @@ import type { RouteResult } from '../http.ts';
 export type ResultReason =
   | 'bad-request'
   | 'generate-error'
+  | 'hermes-history-full'
   | 'internal-error'
   | 'invalid-json'
   | 'invalid-label'

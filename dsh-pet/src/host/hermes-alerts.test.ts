@@ -150,6 +150,49 @@ test('写盘失败不假确认、不清空可见提醒', async () => {
   }
 });
 
+test('合法旧版大文件跨过 2 MiB 后仍能重启、收件和确认', async (t) => {
+  const { dir, file, state } = await fixture();
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const message = '测'.repeat(4000);
+  const pending = Array.from({ length: 172 }, (_, i) => ({
+    id: makeAlertId('huniu', [String(i)]),
+    profile: 'default',
+    kind: 'huniu',
+    title: '虎妞',
+    message,
+    at: 1_800_000_000_000 + i,
+  }));
+  const initial = JSON.stringify({ stateVersion: 1, dismissed: [], pending, baselineProfiles: [] });
+  assert.ok(Buffer.byteLength(initial) < 2 * 1024 * 1024);
+  await writeFile(file, initial);
+  const options = { file, state, petId: () => 'main' };
+  const first = createHermesAlerts(options);
+  assert.equal(await first.pushHuniu('last', message), 'shown');
+  first.stop();
+  const large = await readFile(file);
+  assert.ok(large.length > 2 * 1024 * 1024);
+  const restarted = createHermesAlerts(options);
+  await restarted.initialize();
+  assert.equal(view(state).alerts.length, 173);
+  assert.deepEqual(await readFile(file), large);
+  assert.equal(await restarted.pushHuniu('last', message), 'duplicate');
+  assert.equal(await restarted.ack(pending[0]!.id), true);
+  assert.equal(await restarted.pushHuniu('new', message), 'shown');
+  assert.equal(view(state).alerts.length, 173);
+});
+
+test('超过 16 MiB 的文件即使 JSON 有效也拒绝加载，拒收新消息并保留原件', async (t) => {
+  const { dir, file, state } = await fixture();
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const json = JSON.stringify({ stateVersion: 1, dismissed: [], pending: [], baselineProfiles: [] });
+  await writeFile(file, json.padEnd(16 * 1024 * 1024 + 1));
+  const alerts = createHermesAlerts({ file, state, petId: () => 'main' });
+  await alerts.initialize();
+  assert.equal(view(state).error, 'state-load-failed');
+  await assert.rejects(alerts.pushHuniu('new', '新消息'), /state-too-large/);
+  assert.equal((await readFile(file)).length, 16 * 1024 * 1024 + 1);
+});
+
 test('损坏状态可见失败且不覆盖原文件，快照不接受无界结构', async () => {
   const { dir, file, state } = await fixture();
   try {
@@ -193,6 +236,31 @@ test('2048 tombstone 不逐出旧确认，容量满时新确认拒绝且提醒�
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('历史满额只拒绝需要永久记录的确认，精确确认外部消息仍然成功', async (t) => {
+  const { dir, file, state } = await fixture();
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dismissed = Array.from({ length: 2048 }, (_, i) => makeAlertId('huniu', [String(i)]));
+  await writeFile(file, JSON.stringify({ stateVersion: 1, dismissed, pending: [], baselineProfiles: [] }));
+  const alerts = createHermesAlerts({ file, state, petId: () => 'main' });
+  await alerts.pushHuniu('new', '新消息');
+  await alerts.pushExternal(ext({ source: 'windows', kind: 'task-failed' }));
+  const [blocked, external] = view(state).alerts;
+  const call = async (id: string) => {
+    const result = await handleHermesRoutes({ hermesAlerts: alerts } as PetRouteDeps, {
+      rest: 'hermes/ack',
+      method: 'POST',
+      body: JSON.stringify({ id }),
+      url: new URL('http://localhost'),
+    });
+    assert.ok(result?.kind === 'json' && result.status === 200);
+    return result.obj;
+  };
+  assert.deepEqual(await call(blocked!.id), { ok: false, reason: 'hermes-history-full', message: '提醒确认记录已满' });
+  assert.deepEqual(await call(external!.id), { ok: true });
+  assert.deepEqual(view(state).alerts, [blocked]);
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).dismissed, dismissed);
 });
 
 test('确认路由校验精确对象与未知 id，成功仅本地确认', async () => {

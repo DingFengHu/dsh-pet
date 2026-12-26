@@ -28,13 +28,13 @@ async function withService(
   }
 }
 
-/** 轮询直到条件成立；用 setImmediate 推进，不依赖固定睡眠时长。 */
-async function waitFor(check: () => boolean): Promise<void> {
-  for (let attempt = 0; attempt < 200; attempt += 1) {
-    if (check()) return;
-    await new Promise((resolve) => setImmediate(resolve));
-  }
-  assert.fail('等待条件超时');
+/** 直接等合成器或队列发信号，避免用轮询次数猜文件系统响应时间。 */
+function gate() {
+  let open!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { open, wait };
 }
 
 test('text 为空或全空白：判 bad-request 且不调用合成', () =>
@@ -65,6 +65,36 @@ test('rate 格式不合法：判 bad-request', () =>
     assert.equal(result.ok, false);
     assert.match(result.ok === false ? result.message : '', /rate/);
   }));
+
+test('语速上下界包含端点，负号参与数值判断', () =>
+  withService(async (voice) => {
+    for (const rate of ['-50%', '+100%']) assert.equal((await voice.speak({ text: '边界', rate })).ok, true);
+    for (const rate of ['-51%', '-100%', '+101%']) {
+      const result = await voice.speak({ text: '越界', rate });
+      assert.equal(!result.ok && result.reason, 'bad-request');
+    }
+  }));
+
+test('同一句并发请求共享一个队列名额，失败后可重试，不同语速分别合成', async () => {
+  let calls = 0;
+  await withService(
+    async (voice) => {
+      const repeat = () => Promise.all(Array.from({ length: 5 }, () => voice.speak({ text: '同一句' })));
+      const failed = await repeat();
+      assert.equal(calls, 1);
+      assert.ok(failed.every((r) => !r.ok && r.reason === 'generate-error'));
+      const results = await repeat();
+      assert.equal(calls, 2);
+      assert.ok(results.every((r) => r.ok && results[0].ok && r.file === results[0].file));
+      assert.equal((await voice.speak({ text: '同一句', rate: '+10%' })).ok, true);
+      assert.equal(calls, 3);
+    },
+    async ({ target }) => {
+      if (++calls === 1) throw new VoiceSynthError('模拟首次失败');
+      await writeFile(target, 'mp3');
+    },
+  );
+});
 
 test('合法请求：返回 mp3 路径，文件确实落盘', () =>
   withService(async (voice, root) => {
@@ -109,26 +139,24 @@ test('合成失败：判 generate-error，不把上游细节回给调用方', ()
   ));
 
 test('队列已满：后续请求判 voice-busy，而不是无限排队', () => {
-  let release: () => void = () => undefined;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const release = gate();
+  const overflow = gate();
   return withService(
     async (voice) => {
       let settled = 0;
       const calls = ['a', 'b', 'c', 'd', 'e'].map((text) =>
         voice.speak({ text }).then((result) => {
-          settled += 1;
+          if (++settled === 2) overflow.open();
           return result;
         }),
       );
-      await waitFor(() => settled >= 2);
-      release();
+      await overflow.wait;
+      release.open();
       const results = await Promise.all(calls);
       const busy = results.filter((result) => !result.ok && result.reason === 'voice-busy');
-      assert.ok(busy.length >= 1, '至少有一个请求应被判为 voice-busy');
+      assert.equal(busy.length, 2, '队列容纳三条，多出的两条应立即判为 voice-busy');
     },
-    () => gate,
+    () => release.wait,
   );
 });
 
@@ -140,33 +168,39 @@ test('isQueueStale —— 排队久了就丢弃', () => {
 
 test('排队等到客户端早已放弃：直接丢弃，不再白合成一次', async () => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-pet-voice-stale-'));
-  let release: () => void = () => undefined;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const started = gate();
+  const queued = gate();
+  const release = gate();
+  let now = 0;
   let calls = 0;
   const voice = createVoiceService({
     userRoot: root,
-    staleWaitMs: 0,
+    queueNow: () => {
+      // 第一句已进合成器且尚未释放时，只有第二句入队会读排队时钟。
+      if (calls === 1) queued.open();
+      return now;
+    },
     synthesize: async (input) => {
       calls += 1;
-      if (calls === 1) await gate; // 第一句占住串行链，第二句才排得上队
+      started.open();
+      await release.wait;
       await writeFile(input.target, Buffer.from('mp3'));
     },
   });
   try {
     const first = voice.speak({ text: '第一句' }); // 拿着队列不放
-    await waitFor(() => calls === 1);
+    await started.wait;
     const second = voice.speak({ text: '第二句' }); // 排在它后面
-    await new Promise((resolve) => setTimeout(resolve, 10)); // 让排队时间真的过去一点
-    release();
+    await queued.wait;
+    now += 28_001;
+    release.open();
     const [kept, dropped] = await Promise.all([first, second]);
     assert.equal(kept.ok, true, '排在第一的照常合成');
     assert.equal(dropped.ok === false ? dropped.reason : '', 'voice-busy');
     assert.match(dropped.ok === false ? dropped.message : '', /queued too long/);
     assert.equal(calls, 1, '被丢弃的那句不能再调合成');
   } finally {
-    release();
+    release.open();
     await rm(root, { recursive: true, force: true });
   }
 });

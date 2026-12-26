@@ -111,9 +111,15 @@ function talk<T>(
       child.stdin.write(JSON.stringify(m) + '\n');
     };
     child.on('error', () => finish(new Error(`无法启动 ${options.label} CLI。`)));
-    child.stdin.on('error', () => finish(new Error(`${options.label} 查询连接已断开。`)));
-    child.on('exit', () => finish(new Error(`${options.label} 在返回额度前退出，请检查登录状态。`)));
+    const disconnected = (): void => finish(new Error(`${options.label} 查询连接已断开。`));
+    child.stdin.on('error', disconnected);
+    // readline 关闭后不再转发 stdout 错误，收尾期间的管道错误也要接住。
+    child.stdout.on('error', disconnected);
+    lines.on('error', disconnected);
+    // exit 时 stdout 仍可能有未读的最后一行，close 才表示子进程的管道都已关闭。
+    child.on('close', () => finish(new Error(`${options.label} 在返回额度前退出，请检查登录状态。`)));
     lines.on('line', (line) => {
+      if (done) return;
       let message: Loose;
       try {
         message = obj(JSON.parse(line));
@@ -429,6 +435,7 @@ export function createClaudePlanReader(
   let lastLive: PlanUsage | null = null;
   let loaded = false;
   let probeAt = Number.NEGATIVE_INFINITY;
+  let probeFailure = '';
   const remember = async (value: PlanUsage): Promise<PlanUsage> => {
     lastLive = value;
     if (cacheFile) await writeFile(cacheFile, JSON.stringify(value), 'utf8').catch(() => undefined);
@@ -442,14 +449,20 @@ export function createClaudePlanReader(
       if (options.tokenProbe) {
         if (now() - probeAt >= probeMinMs) {
           probeAt = now();
+          probeFailure = '';
           try {
             return await remember({ ...(await options.tokenProbe()), updatedAt: now() });
           } catch (probeError) {
-            message += ' 长期令牌兜底也失败：' + (probeError instanceof Error ? probeError.message : '读取失败');
+            probeFailure = probeError instanceof Error ? probeError.message : '读取失败';
           }
-        } else if (lastLive?.source === 'claude-token' && now() - lastLive.updatedAt <= probeMinMs + 5 * 60 * 1000) {
+        } else if (
+          !probeFailure &&
+          lastLive?.source === 'claude-token' &&
+          now() - lastLive.updatedAt <= probeMinMs + 5 * 60 * 1000
+        ) {
           return lastLive;
         }
+        if (probeFailure) message += ' 长期令牌兜底也失败：' + probeFailure;
       }
       if (!lastLive && !loaded && cacheFile) {
         loaded = true;
@@ -464,7 +477,7 @@ export function createClaudePlanReader(
       const desktop = await readDesktop();
       const best = lastLive && (!desktop || lastLive.updatedAt > desktop.updatedAt) ? lastLive : desktop;
       if (best) return { ...best, liveError: message };
-      throw error;
+      throw new Error(message, { cause: error });
     }
   };
 }

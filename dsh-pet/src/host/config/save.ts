@@ -6,7 +6,8 @@
  * @module dsh-pet/src/host/config/save
  */
 import { defaultLog } from '../log-file.ts';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { CORNER_SET, isValidPetId, PET_DISPLAY_SET } from './constants.ts';
 import { isValidSizePercent } from '../../shared/pet-size.ts';
@@ -167,5 +168,11 @@ export function saveUserConfig(
 export function syncUserConfigFromDefault(paths: ConfigPaths): void {
   const raw = readFileSync(paths.defaultFile, 'utf8');
   mkdirSync(dirname(paths.userFile), { recursive: true });
-  writeFileSync(paths.userFile, raw, 'utf8');
+  const temp = paths.userFile + '.' + randomUUID() + '.tmp';
+  try {
+    writeFileSync(temp, raw, { flag: 'wx', mode: 0o600 });
+    renameSync(temp, paths.userFile);
+  } finally {
+    rmSync(temp, { force: true });
+  }
 }

@@ -330,7 +330,7 @@
         return el;
       }
       const usd = (n) => '$' + (Math.abs(n) >= 1000 ? Math.round(n).toLocaleString('en-US') : n.toFixed(2));
-      const usdSmall = (n) => (n === 0 ? '$0' : n < 0.01 ? '<$0.01' : usd(n));
+      const usdSmall = (n) => (n === 0 ? '$0' : n > 0 && n < 0.01 ? '<$0.01' : usd(n));
       const pct = (n) => Math.round(n * 10) / 10 + '%';
       const compact = (n) =>
         n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'K' : String(Math.round(n));
@@ -392,7 +392,9 @@
 
       const open = {};
       function keyList(keys) {
-        const used = keys.filter((k) => k.costUsd > 0 || k.requests > 0).sort((a, b) => b.costUsd - a.costUsd);
+        const used = keys
+          .filter((k) => k.costUsd !== 0 || k.requests > 0 || k.tokens > 0)
+          .sort((a, b) => b.costUsd - a.costUsd);
         const box = h('div', 'keys');
         for (const k of used) {
           box.append(h('div', 'key', h('span', 'kn', k.name), h('span', 'dots'), h('span', null, usdSmall(k.costUsd))));
@@ -406,9 +408,10 @@
       function cardBlock(id, name, src) {
         const d = src.data;
         if (!d) return [line(name, src.error ? '—' : null, 'out'), warn(src)];
-        const has = typeof d.grantUsd === 'number' && d.grantUsd > 0 && typeof d.remainingUsd === 'number';
-        const p = has ? (d.remainingUsd / d.grantUsd) * 100 : 100;
-        const ln = line(name, has ? usd(d.remainingUsd) : usd(d.totalCostUsd), level(p));
+        const expired = id === 'codexApi' && d.nextResetAt != null && d.nextResetAt <= Date.now();
+        const has = !expired && typeof d.remainingUsd === 'number';
+        const p = has && d.grantUsd > 0 ? (d.remainingUsd / d.grantUsd) * 100 : 0;
+        const ln = line(name, has ? usd(d.remainingUsd) : '—', level(p));
         const chev = h('span', 'chev', open[id] ? ' ▾' : ' ▸');
         ln.firstChild.append(chev);
         ln.classList.add('click');
@@ -422,18 +425,20 @@
           report();
         });
         const notes = [];
-        if (has) notes.push(`共 ${usd(d.grantUsd)}`);
-        if (d.nextResetAt)
+        if (has && typeof d.grantUsd === 'number') notes.push(`共 ${usd(d.grantUsd)}`);
+        if (!expired && d.nextResetAt)
           notes.push(
             d.expiringUsd
               ? `${fmtDay.format(new Date(d.nextResetAt))} 先过期 ${usd(d.expiringUsd)}`
               : `${fmtDay.format(new Date(d.nextResetAt))} 到期`,
           );
-        const extra = d.creditError
-          ? `赠送额度没刷新：${d.creditError}`
-          : d.creditSource === 'config'
-            ? '赠送额度是估算'
-            : null;
+        const extra = [
+          expired && '赠送额度数据已过期',
+          !expired && has && d.creditSource === 'config' && '赠送额度是估算',
+          d.creditError && `赠送额度没刷新：${d.creditError}`,
+        ]
+          .filter(Boolean)
+          .join(' · ');
         return [ln, notes.length ? h('div', 'note', notes.join(' · ')) : null, keys, warn(src, extra)];
       }
       function deepseekBlock(src) {

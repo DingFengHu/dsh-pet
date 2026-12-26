@@ -112,7 +112,7 @@ test('click sound stays silent while the host reports quiet (editor running)', a
   assert.equal(muted.sounds.length, 0);
 });
 
-test('repeat clicks reuse the last answer instead of waiting, and pick up a change on the next click', async () => {
+test('a slow host check cannot replay a stale unmuted answer after the 3s quiet cache expires', async () => {
   const audio = fixture('dsh-pet-bridge://dsh-pet/dsh-pet-7340');
   audio.play();
   await setImmediate();
@@ -120,10 +120,15 @@ test('repeat clicks reuse the last answer instead of waiting, and pick up a chan
   audio.advance(5_000);
   audio.play();
   await setImmediate();
-  assert.equal(audio.sounds[0].plays, 2, 'a slow refresh must not delay the sound');
+  assert.equal(audio.sounds[0].plays, 1, 'wait for the host instead of playing before a slow check returns');
   audio.setQuiet(true);
-  audio.advance(30_001);
+  audio.advance(3_001);
   audio.play();
   await setImmediate();
-  assert.equal(audio.sounds[0].plays, 2, 'an expired answer is asked again before playing');
+  assert.equal(audio.sounds[0].plays, 1, 'the first click after the editor opens stays quiet');
+  audio.setQuiet(false);
+  audio.advance(3_001);
+  audio.play();
+  await setImmediate();
+  assert.equal(audio.sounds[0].plays, 2, 'the first click after the editor closes is audible');
 });

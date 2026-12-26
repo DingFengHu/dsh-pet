@@ -7,7 +7,7 @@
  */
 export { ID_FORBIDDEN, isValidPetId, MAX_PET_ID_LENGTH, PET_DISPLAY_SET } from './config/constants.ts';
 export type { ConfigPaths } from './config/constants.ts';
-export { readUserConfig, userConfigUnparsable } from './config/jsonc.ts';
+export { readUserConfig, readUserLayer, userConfigUnparsable } from './config/jsonc.ts';
 export {
   findPetInstance,
   flattenPetList,

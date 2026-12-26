@@ -106,13 +106,23 @@ Object.assign(PetSprite.prototype, {
    * 否则关掉剪映后逐条点「下一条」，积压的会一条条补念出来。
    */
   muteQueuedAlerts() {
-    if (!this.seenAlertIds) this.seenAlertIds = new Set();
+    // 只记仍在队列里的 id。相同会话的下一次失败可以复用已经离队的 id。
+    if (!this.seenAlertIds) this.seenAlertIds = new Map();
     if (!this.spokenAlertIds) this.spokenAlertIds = new Set();
-    const fresh = this.hermesAlerts.alerts.map((item) => item.id).filter((id) => !this.seenAlertIds.has(id));
+    const ids = new Set(this.hermesAlerts.alerts.map((item) => item.id));
+    for (const id of this.seenAlertIds.keys()) {
+      if (ids.has(id)) continue;
+      this.seenAlertIds.delete(id);
+      this.spokenAlertIds.delete(id);
+    }
+    const fresh = [...ids].filter((id) => !this.seenAlertIds.has(id));
     if (!fresh.length) return;
-    for (const id of fresh) this.seenAlertIds.add(id);
-    void S.isQuietNow().then((quiet) => {
-      if (quiet) for (const id of fresh) this.spokenAlertIds.add(id);
+    const check = S.isQuietNow();
+    for (const id of fresh) this.seenAlertIds.set(id, check);
+    void check.then((quiet) => {
+      if (!quiet) return;
+      // 旧批次迟到的静音结果不能抑制新一轮同 id 的消息。
+      for (const id of fresh) if (this.seenAlertIds.get(id) === check) this.spokenAlertIds.add(id);
     });
   },
 

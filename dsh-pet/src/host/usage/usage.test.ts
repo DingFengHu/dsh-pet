@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 
 import { installDesktopAuth, type DesktopSession } from '../../app/desktop-auth.ts';
 import {
+  createCodexApiReader,
   creditCycle,
   nextRefresh,
   parseOpenAiGrants,
@@ -88,9 +89,13 @@ test('OpenAI Credit grants 页：只合计未过期的 Available 行', () => {
 });
 
 test('OpenAI Credit grants：识别 US$ 金额，忽略失效行和页头汇总', () => {
-  const text = 'US$70.00 / US$90.00\nReceived\tState\tBalance\tExpires\nDec 05, 2026\tAvailable\tUS$12.34 / US$20.00\tJan 05, 2027\nNov 05, 2026\tUnavailable\tUS$10.00 / US$20.00\t-';
+  const text =
+    'US$70.00 / US$90.00\nReceived\tState\tBalance\tExpires\nDec 05, 2026\tAvailable\tUS$12.34 / US$20.00\tJan 05, 2027\nNov 05, 2026\tUnavailable\tUS$10.00 / US$20.00\t-';
   assert.deepEqual(parseOpenAiGrants(text, Date.UTC(2026, 11, 6)), {
-    grantUsd: 20, remainingUsd: 12.34, cycleStart: Date.UTC(2026, 11, 5), nextResetAt: Date.UTC(2027, 0, 5),
+    grantUsd: 20,
+    remainingUsd: 12.34,
+    cycleStart: Date.UTC(2026, 11, 5),
+    nextResetAt: Date.UTC(2027, 0, 5),
   });
 });
 
@@ -110,6 +115,71 @@ test('OpenAI Key 汇总：未知 Key 的花费计入总额；余额缺失时按�
   assert.equal(r.totalCostUsd, 2);
   assert.equal(r.remainingUsd, 198);
   assert.deepEqual(r.keys[0], { id: 'k1', name: 'Local', project: 'P', costUsd: 1.5, requests: 3, tokens: 15 });
+});
+
+test('OpenAI 零赠额保留零，仅在没有页面数据时估算，过期缓存不冒充可用余额', async (t) => {
+  const config = parseUsageConfig({});
+  const starts = new Set<string>();
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.includes('/api_keys?')) return Response.json({ data: [{ id: 'a' }] });
+    if (url.includes('/projects?')) return Response.json({ data: [{ id: 'p', status: 'active' }] });
+    starts.add(new URL(url).searchParams.get('start_time')!);
+    return Response.json({ data: [{ results: [{ api_key_id: 'a', amount: { value: 5 } }] }] });
+  });
+  const read = (data: ReturnType<typeof parseOpenAiGrants> | null, error: string | null = null) =>
+    createCodexApiReader(config, { get: async () => 'mock', forget() {} }, async () => ({ data, error }))();
+  const row = 'Jan 01, 2020 Available $195.00 / $200.00 Feb 01, 2020';
+  for (const page of ['No credit grants', row]) {
+    const result = await read(parseOpenAiGrants(page));
+    assert.equal(result.creditSource, 'openai-credit-grants');
+    assert.equal(result.grantUsd, 0);
+    assert.equal(result.remainingUsd, 0);
+    assert.equal(result.totalCostUsd, 5);
+  }
+  const expired = await read(parseOpenAiGrants(row, Date.UTC(2020, 0, 31)), '刷新失败');
+  assert.equal(expired.remainingUsd, null);
+  assert.match(expired.creditError ?? '', /过期.*刷新失败/);
+  const estimate = await read(null, '无法读取');
+  assert.equal(estimate.remainingUsd, 195);
+  assert.equal(estimate.creditSource, 'config');
+  const zero = await createCodexApiReader(
+    parseUsageConfig({ credits: { codex: { grantUsd: 0 } } }),
+    { get: async () => 'mock', forget() {} },
+    async () => ({ data: null, error: '无法读取' }),
+  )();
+  assert.equal(zero.remainingUsd, 0);
+  assert.equal(zero.grantUsd, 0);
+  assert.deepEqual([...starts], [String(creditCycle(1).cycleStart / 1000)]);
+});
+
+test('Claude Console 换 Key：保留已归档及无法归属的成本，即使已无在用 Key', () => {
+  for (const active of [true, false]) {
+    const result = summarizeClaudeConsole(
+      {
+        keys: [
+          { id: 'a', name: 'current', status: active ? 'active' : 'archived' },
+          { id: 'b', name: 'old', status: 'archived' },
+        ],
+        cost: [
+          { api_key_id: 'a', amount: 300 },
+          { group: { api_key_id: 'b' }, cost: { amount: 8000, requests: 2 } },
+          { amount: 900 },
+        ],
+        usage: [{ api_key_id: 'b', total_tokens: 500 }],
+      },
+      parseUsageConfig({}).credits.claude,
+    );
+    assert.equal(result.totalCostUsd, 92);
+    assert.equal(result.remainingUsd, 108);
+    assert.equal(
+      result.keys.reduce((n, k) => n + k.costUsd, 0),
+      92,
+    );
+    const other = result.keys.find((k) => k.name.includes('其他'));
+    assert.equal(other?.costUsd, active ? 89 : 92);
+    assert.equal(other?.requests, 2);
+    assert.equal(other?.tokens, 500);
+  }
 });
 
 test('Claude Console 汇总：排除 admin Key，多笔赠送叠加并给出最近到期金额', () => {
@@ -184,6 +254,50 @@ test('配置：非法字段回落默认，标识符只来自本机文件', () =>
   assert.equal(c.claudeOauthItem, 'tok1');
   assert.equal(c.credits.claude.resetDay, 1);
   assert.equal(c.credits.claude.expiresAt, Date.parse('2026-11-07T00:00:00Z'));
+});
+
+test('赠额提前到期时两层缓存都提前刷新，失败后仍按重试间隔节流', async () => {
+  let now = 0;
+  let calls = 0;
+  const timing = {
+    refreshMs: 600,
+    minForceMs: 100,
+    retryMs: 20,
+    expiresAt: (d: { nextResetAt: number }) => d.nextResetAt,
+  };
+  const grants = createSource(
+    async () => {
+      if (++calls === 2) throw new Error('临时错误');
+      return { nextResetAt: now + 10 };
+    },
+    timing,
+    () => now,
+  );
+  const outer = createSource(
+    async () => {
+      await grants.ensure();
+      const s = grants.peek();
+      if (s.error) throw new Error(s.error);
+      return s.data!;
+    },
+    { ...timing, refreshMs: 200 },
+    () => now,
+  );
+  await outer.ensure();
+  now = 9;
+  await outer.ensure();
+  assert.equal(calls, 1);
+  now = 10;
+  await outer.ensure(true);
+  assert.equal(calls, 2);
+  assert.equal(outer.peek().stale, true);
+  now = 29;
+  await outer.ensure();
+  assert.equal(calls, 2);
+  now = 30;
+  await outer.ensure();
+  assert.equal(calls, 3);
+  assert.equal(outer.peek().data?.nextResetAt, 40);
 });
 
 test('缓存来源：节流、失败保留旧数据、手动刷新受最短间隔约束、同一时刻只读一次', async () => {
@@ -377,7 +491,7 @@ test('后台预热：只刷新不开浏览器标签的来源，面板关着也�
   const sources = {
     codex: src('codex', {}),
     claude: src('claude', {}),
-    codexApi: src('codexApi', {}),
+    codexApi: src('codexApi', { nextResetAt: 1, grantUsd: 200, remainingUsd: 195, totalCostUsd: 5 }),
     claudeApi: src('claudeApi', {}),
     deepseek: src('deepseek', {}),
     openrouter: src('openrouter', { usageUsd: 2 }),
@@ -387,6 +501,9 @@ test('后台预热：只刷新不开浏览器标签的来源，面板关着也�
   assert.deepEqual(calls.sort(), ['claude', 'codex', 'deepseek', 'openrouter']);
   const snap = await service.snapshot(false, 50);
   assert.ok(snap.codex.okAt !== null && snap.deepseek.okAt !== null);
+  assert.equal(snap.codexApi.data?.remainingUsd, null);
+  assert.match(snap.codexApi.data?.creditError ?? '', /过期/);
+  assert.equal(snap.codexApi.data?.totalCostUsd, 5);
   assert.equal(snap.openrouter.data?.usageUsd, 2);
   assert.ok(snap.openrouter.okAt !== null);
   assert.deepEqual(calls.sort(), ['claude', 'claudeApi', 'codex', 'codexApi', 'deepseek', 'openrouter']);
@@ -464,6 +581,23 @@ test('Claude 套餐读取器：CLI 失败才用令牌兜底，按间隔节流，
   const c = await read();
   assert.equal(c.source, 'claude-cli');
   assert.equal(probes, 2, 'CLI 正常时不发探针');
+});
+
+test('Claude 无缓存时同时显示两层失败，节流期沿用探针失败原因', async () => {
+  let attempts = 0;
+  const read = createClaudePlanReader(null, null, {
+    readCli: async () => {
+      throw new Error('CLI 未登录');
+    },
+    readDesktop: async () => null,
+    tokenProbe: async () => {
+      attempts++;
+      throw new Error('长期令牌已失效');
+    },
+  });
+  await assert.rejects(read(), /CLI 未登录.*长期令牌已失效/);
+  await assert.rejects(read(), /CLI 未登录.*长期令牌已失效/);
+  assert.equal(attempts, 1);
 });
 
 test('Claude 套餐读取器：令牌也失败时回落旧数据并写明两层原因', async () => {

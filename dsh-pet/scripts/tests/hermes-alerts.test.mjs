@@ -342,6 +342,92 @@ test('原生首拉、输入 busy/矩形和两按钮事件路径，pending 防重
   assert.equal(await app.page.evaluate(() => window.busy), false);
 });
 
+test('原生提醒插队和撤回停掉旧音频，离队后同一 id 再来会重新朗读', async (t) => {
+  const { page } = await native(t);
+  await page.route('**/voice/speak', (route) => route.fulfill({ contentType: 'audio/mpeg', body: 'fixture' }));
+  await page.evaluate(() => {
+    S.setSurface('desktop');
+    S.setVoiceConfig('', true);
+    window.audioLog = [];
+    window.Audio = class {
+      async play() {
+        window.audioLog.push('play');
+      }
+      pause() {
+        window.audioLog.push('pause');
+      }
+    };
+  });
+  const show = (counter, ...ids) =>
+    page.evaluate(({ counter, value }) => applyHermesAlertsLeaf({ counter, data: value }), {
+      counter,
+      value: snapshot(ids.map((id) => ({ ...alert, id }))),
+    });
+  await show(1, 'a');
+  await page.waitForFunction(() => window.audioLog.length === 1);
+  await show(2, 'b', 'a');
+  await page.waitForFunction(() => window.audioLog.length >= 3);
+  await show(3, 'a');
+  assert.deepEqual(await page.evaluate(() => window.audioLog), ['play', 'pause', 'play', 'pause']);
+  await show(4);
+  await show(5, 'a');
+  await page.waitForFunction(() => window.audioLog.length === 5);
+  await show(6);
+  assert.deepEqual(await page.evaluate(() => window.audioLog), ['play', 'pause', 'play', 'pause', 'play', 'pause']);
+});
+
+test('原生长语音在实际播完前保持气泡，播完再留尾巴', async (t) => {
+  const { page } = await native(t);
+  const delays = await page.evaluate(() => {
+    let emit;
+    S = {
+      ...S,
+      subscribeVoiceUtterance: (fn) => {
+        emit = fn;
+      },
+      fetchState: () => new Promise(() => {}),
+    };
+    window.loopsStarted = false;
+    startLoops();
+    nativeSprite.whisperText = '测试语音';
+    nativeSprite.whisperHold = S.BUBBLE_HOLD_IDLE;
+    nativeSprite.applyWhisperHold({ kind: 'show', durationMs: 10000 });
+    emit({ kind: 'start', seq: 1, text: '测试语音' });
+    const during = nativeSprite.whisperHold.delayMs;
+    emit({ kind: 'end', seq: 1, text: '测试语音' });
+    return [during, nativeSprite.whisperHold.delayMs];
+  });
+  assert.deepEqual(delays, [50000, 1500]);
+});
+
+test('悬停后剪映开启及关闭，点击均遵守最新静音状态', async (t) => {
+  const { page } = await native(t);
+  const plays = await page.evaluate(async () => {
+    let quiet = false;
+    let now = 100000;
+    const played = [];
+    window.config = { clickSoundEnabled: true };
+    Date.now = () => now;
+    S = { ...S, isQuietNow: async () => quiet };
+    window.Audio = class {
+      async play() {
+        played.push(now);
+      }
+    };
+    refreshClickQuiet();
+    now += 20000;
+    quiet = true;
+    playClickSound();
+    await Promise.resolve();
+    now += 4000;
+    quiet = false;
+    playClickSound();
+    await Promise.resolve();
+    return played;
+  });
+  assert.deepEqual(plays, [124000]);
+});
+
 test('静音期间积压的提醒：恢复出声后逐条确认也不补念，之后新来的照念', async (t) => {
   const app = await native(t);
   const spoken = await app.page.evaluate(async (base) => {
@@ -433,6 +519,78 @@ test('批量确认中有一条失败：报错可重试，已确认的不再重�
   assert.deepEqual(
     app.writes.map((w) => w.body.id),
     ['id-0', 'id-1', 'id-1', 'id-2'],
+  );
+});
+
+test('历史已满仍能确认后面的提醒，先到的快照不会抹掉容量提示', async (t) => {
+  const app = await open(t, snapshot(three.slice(0, 2)));
+  await button(app, '下一条').click();
+  app.setAck(async (route) => {
+    if (route.request().postDataJSON().id === 'id-0') {
+      return route.fulfill({ json: { ok: false, reason: 'hermes-history-full' } });
+    }
+    await app.update(snapshot(three.slice(0, 1)));
+    await app.page.getByText('正文一').waitFor();
+    return route.fulfill({ json: { ok: true } });
+  });
+  await button(app, '知道了').click();
+  await app.page.getByText('确认记录已满，未确认的提醒已保留').waitFor();
+  assert.equal(await button(app, '知道了').isDisabled(), true);
+  assert.deepEqual(
+    app.writes.map((w) => w.body.id),
+    ['id-0', 'id-1'],
+  );
+  // 后续来了另一条可独立确认的提醒，不反复请求已知满额的条目。
+  await app.update(snapshot([three[0], three[2]]));
+  await button(app, '下一条').click();
+  app.setAck((route) => route.fulfill({ json: { ok: true } }));
+  await button(app, '知道了').click();
+  await button(app, '知道了').waitFor();
+  assert.deepEqual(
+    app.writes.map((w) => w.body.id),
+    ['id-0', 'id-1', 'id-2'],
+  );
+});
+
+test('HTTP 写入失败即使返回容量字样也要停下，不能跳过', async (t) => {
+  const app = await open(t, snapshot(three.slice(0, 2)));
+  await button(app, '下一条').click();
+  app.setAck((route) => route.fulfill({ status: 500, json: { ok: false, reason: 'hermes-history-full' } }));
+  await button(app, '知道了').click();
+  await app.page.getByText('确认失败，请重试').waitFor();
+  assert.deepEqual(
+    app.writes.map((w) => w.body.id),
+    ['id-0'],
+  );
+});
+
+test('旧确认响应迟到不能确认已离队再出现的同 id 提醒', async (t) => {
+  const app = await open(t, snapshot([three[0]]));
+  let finish;
+  const started = new Promise((resolve) =>
+    app.setAck(
+      (route) =>
+        new Promise((respond) => {
+          finish = () => respond(route.fulfill({ json: { ok: true } }));
+          resolve();
+        }),
+    ),
+  );
+  await button(app, '知道了').click();
+  await started;
+  await app.update(snapshot([three[1]]));
+  await app.page.getByText('正文二').waitFor();
+  await app.update(snapshot([three[0]]));
+  await app.page.getByText('正文一').waitFor();
+  finish();
+  await button(app, '知道了').waitFor();
+  assert.equal(await button(app, '知道了').isEnabled(), true);
+  app.setAck((route) => route.fulfill({ json: { ok: true } }));
+  await button(app, '知道了').click();
+  await app.page.getByText('已确认，等待同步').waitFor();
+  assert.deepEqual(
+    app.writes.map((w) => w.body.id),
+    ['id-0', 'id-0'],
   );
 });
 

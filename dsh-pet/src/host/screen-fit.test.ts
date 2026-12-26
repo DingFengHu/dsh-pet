@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import { runInNewContext } from 'node:vm';
 
 const require = createRequire(import.meta.url);
 const F = require('../../runtime/electron-helper/screen-fit.js');
@@ -54,7 +55,7 @@ type Geo = {
   panels: typeof PANELS;
   areas: typeof PANELS;
 };
-const g = globalThis as unknown as Record<string, unknown>;
+const g: Record<string, unknown> = {};
 const CONFIG = { scale: 1.75, baseScale: 1.75, refScreenPx: 1440 };
 const VIEW = { x: 0, y: 0, w: 0, h: 0 };
 const zooms: number[] = [];
@@ -74,7 +75,7 @@ g.applyDeskGeometry = (geo: Geo): boolean => {
 const GEO: Geo = { hull: { x: 0, y: -1440, width: 3840, height: 4680 }, panels: PANELS, areas: PANELS };
 g.LAST_GEO = GEO;
 g.window = { PetScreenFit: F, __dshPetDebug: {}, petBridge: { setZoom: (z: number) => zooms.push(z) } };
-require('../../runtime/electron-helper/sprite/screen-fit.js');
+runInNewContext(readSource('../../runtime/electron-helper/sprite/screen-fit.js'), g);
 const proto = (g.PetSprite as { prototype: Record<string, (...a: unknown[]) => unknown> }).prototype;
 
 /** 造一只宠物，物理中心落在 (cx, cy)。 */
@@ -106,6 +107,35 @@ function makePet(cx: number, cy: number, busy = false) {
 }
 
 describe('sprite/screen-fit.js —— 换屏缩放接线', () => {
+  test('上下排列两种方向：骑缝时不反复缩放，移入另一屏后仍能切换', () => {
+    for (const above of [true, false]) {
+      const small = { ...P1K, y: above ? -1080 : P4K.height };
+      const panels = [P4K, small];
+      const geo = {
+        hull: { x: 0, y: Math.min(0, small.y), width: P4K.width, height: P4K.height + small.height },
+        panels,
+        areas: panels,
+      };
+      const pet = makePet(1800, 0);
+      try {
+        g.LAST_GEO = geo;
+        (g.applyDeskGeometry as (geometry: Geo) => boolean)(geo);
+        pet.pos.y = (above ? -10 : P4K.height + 10) / CONFIG.scale - VIEW.y - 54;
+        zooms.length = 0;
+        for (let i = 0; i < 20; i++) pet.fitScreenScale();
+        assert.ok(zooms.length <= 1, '缩放后中心越过屏缝，不能反复切换');
+        pet.pos.y = (small.y + 540) / CONFIG.scale - VIEW.y - 54;
+        pet.fitScreenScale();
+        assert.equal(CONFIG.scale, CONFIG.baseScale * 0.75);
+        pet.pos.y = 1100 / CONFIG.scale - VIEW.y - 54;
+        pet.fitScreenScale();
+        assert.equal(CONFIG.scale, CONFIG.baseScale);
+      } finally {
+        g.LAST_GEO = GEO;
+      }
+    }
+  });
+
   test('落在 1080p 屏：缩到 0.75 倍，页面缩放同步，脚底中点物理位置不动', () => {
     zooms.length = 0;
     const pet = makePet(1800, 2600);

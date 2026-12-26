@@ -32,6 +32,11 @@ function externalKind(event: InboxEvent): ExternalKind {
 
 /** 自有状态文件名，未启用且从未存储时不触碰共享状态。 */
 export const HERMES_STATE_FILE = 'hermes-alerts-state.json';
+// 512 条正文、标题等字段即使每个 UTF-16 单元转义为 6 字节，加上 2048 条确认也能放下。
+const STATE_BYTES = 16 * 1024 * 1024;
+
+/** 只有确认历史满额时，面板可以继续尝试不占历史名额的提醒。 */
+export class HermesHistoryFullError extends Error {}
 
 /** 单一实例依赖，可注入写盘以验证失败不会产生假确认。 */
 export interface HermesAlertsOptions {
@@ -45,10 +50,17 @@ export interface HermesAlertsOptions {
 export async function readBoundedJson(file: string): Promise<unknown> {
   const handle = await open(file, 'r');
   try {
-    const bytes = Buffer.alloc(2 * 1024 * 1024 + 1);
-    const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
-    if (bytesRead === bytes.length) throw new Error('state-too-large');
-    return JSON.parse(bytes.subarray(0, bytesRead).toString('utf8')) as unknown;
+    const { size } = await handle.stat();
+    if (size > STATE_BYTES) throw new Error('state-too-large');
+    const bytes = Buffer.alloc(size + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    if (offset !== size) throw new Error('state-size-changed');
+    return JSON.parse(bytes.toString('utf8', 0, size)) as unknown;
   } finally {
     await handle.close();
   }
@@ -97,29 +109,32 @@ export function createHermesAlerts(options: HermesAlertsOptions) {
       disk = { stateVersion: 1, dismissed: [], pending: [], baselineProfiles: [] };
     }
   };
-  const persist =
-    options.persist ??
-    (async (next: HermesDisk): Promise<void> => {
-      await mkdir(dirname(options.file), { recursive: true, mode: 0o700 });
-      const tempPath = `${options.file}.${randomUUID()}.tmp`;
-      const handle = await open(tempPath, 'wx', 0o600);
+  const persist = async (next: HermesDisk, payload: string): Promise<void> => {
+    if (Buffer.byteLength(payload, 'utf8') > STATE_BYTES) throw new Error('state-too-large');
+    if (options.persist) return options.persist(next);
+    await mkdir(dirname(options.file), { recursive: true, mode: 0o700 });
+    const tempPath = `${options.file}.${randomUUID()}.tmp`;
+    const handle = await open(tempPath, 'wx', 0o600);
+    try {
       try {
-        try {
-          await handle.writeFile(JSON.stringify(next) + '\n', 'utf8');
-          await handle.sync();
-        } finally {
-          await handle.close();
-        }
-        await rename(tempPath, options.file);
+        await handle.writeFile(payload, 'utf8');
+        await handle.sync();
       } finally {
-        await rm(tempPath, { force: true });
+        await handle.close();
       }
-    });
+      await rename(tempPath, options.file);
+    } finally {
+      await rm(tempPath, { force: true });
+    }
+  };
   const commit = async (next: HermesDisk): Promise<void> => {
-    if (JSON.stringify(next) !== JSON.stringify(disk)) await persist(next);
+    const json = JSON.stringify(next);
+    if (json !== JSON.stringify(disk)) await persist(next, json + '\n');
     disk = next;
   };
   return {
+    /** 配置变化时重选已有提醒的接收者，不改磁盘上的未读列表。 */
+    refreshTarget: publish,
     /** 先读取 sticky 状态，未配置或离线也保留已记录提醒。 */
     initialize: (): Promise<void> =>
       run(async () => {
@@ -157,15 +172,12 @@ export function createHermesAlerts(options: HermesAlertsOptions) {
         if (stopped || !alertId.safeParse(id).success) return false;
         try {
           await load();
-          if (!disk!.pending.some((entry) => entry.id === id)) return false;
-          if (
-            disk!.dismissed.length >= 2048 &&
-            !disk!.dismissed.includes(id) &&
-            !disk!.pending.some((entry) => entry.id === id && isExternalKind(entry.kind))
-          )
-            throw new Error('state-capacity-exceeded');
+          const current = disk!.pending.find((entry) => entry.id === id);
+          if (!current) return false;
           // 外部提醒由生产者去重（工具调用 id / 任务状态切换），不占永久 dismissed 名额。
-          const external = disk!.pending.some((entry) => entry.id === id && isExternalKind(entry.kind));
+          const external = isExternalKind(current.kind);
+          if (!external && disk!.dismissed.length >= 2048 && !disk!.dismissed.includes(id))
+            throw new HermesHistoryFullError('state-capacity-exceeded');
           await commit({
             ...disk!,
             dismissed: external ? disk!.dismissed : [...new Set([...disk!.dismissed, id])],
@@ -174,13 +186,11 @@ export function createHermesAlerts(options: HermesAlertsOptions) {
           publish();
           return true;
         } catch (cause) {
-          fail(
-            cause instanceof Error && cause.message === 'state-capacity-exceeded'
-              ? 'state-capacity-exceeded'
-              : disk
-                ? 'state-persist-failed'
-                : 'state-load-failed',
-          );
+          if (cause instanceof HermesHistoryFullError) {
+            fail('state-capacity-exceeded');
+            throw cause;
+          }
+          fail(disk ? 'state-persist-failed' : 'state-load-failed');
           throw new Error('hermes-local-ack-failed', { cause });
         }
       }),

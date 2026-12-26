@@ -68,7 +68,7 @@ function parseSpeakInput(raw: unknown): ParseResult {
   if (typeof rate !== 'string' || !RATE_PATTERN.test(rate)) {
     return { ok: false, message: 'rate must look like +0% or -10%' };
   }
-  const percent = Number(rate.slice(1, -1));
+  const percent = Number(rate.slice(0, -1));
   if (!Number.isFinite(percent) || percent < RATE_MIN_PERCENT || percent > RATE_MAX_PERCENT) {
     return { ok: false, message: `rate out of range (${RATE_MIN_PERCENT}%..+${RATE_MAX_PERCENT}%)` };
   }
@@ -106,14 +106,18 @@ export function createVoiceService(options: {
   synthesize?: (input: SynthInput) => Promise<void>;
   /** 容许的最长排队时间（ms）；缺省 {@link STALE_WAIT_MS}，测试用它把丢弃分支逼出来。 */
   staleWaitMs?: number;
+  /** 只计排队时间，测试可独立推进，不受磁盘调度和日志计时影响。 */
+  queueNow?: () => number;
 }): VoiceService {
   const { userRoot, log } = options;
   const synthesizeImpl = options.synthesize ?? synthesize;
   const staleWaitMs = options.staleWaitMs ?? STALE_WAIT_MS;
+  const queueNow = options.queueNow ?? Date.now;
   /** 已占用的队列名额（含正在跑的那个）。 */
   let queueUsed = 0;
   /** 串行链：上一件事收尾（成功或失败）后才轮到下一件。 */
   let chain: Promise<void> = Promise.resolve();
+  const inFlight = new Map<string, Promise<SpeakResult>>();
 
   /** 把一次合成排进串行链；无论成败都释放名额。 */
   function enqueue(task: () => Promise<void>): Promise<void> {
@@ -148,6 +152,20 @@ export function createVoiceService(options: {
     const source = provider ? provider.id : BUILTIN_VOICE_ID;
     // 第三方没有音色概念，缓存键里把 voice 置空；来源进键，换实现不会命中旧音频
     const target = cachePath(userRoot, cacheKey(source, provider ? '' : voice, rate, text));
+    // 查缓存之前合并同一个目标，避免并发未命中占满队列。失败后也允许下一次重试。
+    const pending = inFlight.get(target);
+    if (pending) return pending;
+    const task = speakOnce(parsed.value, target, provider).finally(() => inFlight.delete(target));
+    inFlight.set(target, task);
+    return task;
+  }
+
+  async function speakOnce(
+    { text, voice, rate }: SpeakInput,
+    target: string,
+    provider: VoiceProvider | null,
+  ): Promise<SpeakResult> {
+    const source = provider ? provider.id : BUILTIN_VOICE_ID;
     const startedMs = Date.now();
     const cached = await findCached(target);
     if (cached) {
@@ -159,10 +177,10 @@ export function createVoiceService(options: {
       return { ok: false, reason: 'voice-busy', message: 'voice queue is full, retry later' };
     }
     const queue = { dropped: false };
-    const queuedMs = Date.now();
+    const queuedMs = queueNow();
     try {
       await enqueue(async () => {
-        if (isQueueStale(queuedMs, Date.now(), staleWaitMs)) {
+        if (isQueueStale(queuedMs, queueNow(), staleWaitMs)) {
           queue.dropped = true;
           return;
         }
@@ -182,7 +200,7 @@ export function createVoiceService(options: {
     }
     if (queue.dropped) {
       log?.warn?.(
-        `[dsh-pet] voice speak: dropped chars=${text.length} voice=${source} queued=${Date.now() - queuedMs}ms`,
+        `[dsh-pet] voice speak: dropped chars=${text.length} voice=${source} queued=${queueNow() - queuedMs}ms`,
       );
       return dropped();
     }
