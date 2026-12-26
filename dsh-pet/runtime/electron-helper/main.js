@@ -30,12 +30,7 @@ const fsPromises = require('node:fs/promises');
 // 在 X11 上会冻结在旧坐标，兜底轮询必须直接问 X server（见 x11-pointer.js）。
 const { createLinuxPointer } = require('./x11-pointer.js');
 // 置顶看门狗：WS_EX_TOPMOST 只是样式位，不等于窗口真的在置顶带（见 topmost-watchdog.js 头部）
-const {
-  TOPMOST_WATCHDOG_TICK_MS,
-  TOPMOST_WATCHDOG_ENABLED,
-  shouldReassertTopmost,
-  topmostLevel,
-} = require('./topmost-watchdog.js');
+const { shouldReassertTopmost, topmostLevel } = require('./topmost-watchdog.js');
 // 任务栏看门狗：Windows 上 skipTaskbar 只是一次性 DeleteTab，shell 重建任务栏后按钮复现（见 taskbar-watchdog.js）
 const { taskbarWatchdogEnabledFromEnv } = require('./taskbar-watchdog.js');
 // 宿主存活判定：宿主退出 → 管道断开 → 自己退，绝不弹框、绝不留僵尸
@@ -211,7 +206,7 @@ const TRAY_PLATFORM = trayPlatform(process.platform);
 /** 与宿主的通道：bridge 走管道 + 本地回调，否则 HTTP 直连。 */
 const bridge = createBridge({ isBridge: BRIDGE, prefix: BRIDGE_PREFIX, origin: ORIGIN, token: APP_TOKEN });
 
-/** 窗口能力：建窗、整窗穿透镜像、宠物状态广播、两条实时泵。 */
+/** 窗口能力：建窗、输入、宠物状态广播与任务栏维护。 */
 const petWindows = createWindows({
   BrowserWindow,
   screen,
@@ -229,7 +224,10 @@ const petWindows = createWindows({
 const recall = createRecall({
   petWindows,
   topmostLevel: topmostLevel(process.platform),
-  onChange: () => tray.refreshMenu(),
+  onChange: () => {
+    petWindows.syncInput();
+    tray.refreshMenu();
+  },
 });
 /** 托盘：显示开关、召回/隐藏与退出入口。 */
 const tray = createTray({
@@ -321,13 +319,10 @@ app.whenReady().then(() => {
   linuxPointer?.start();
   petWindows.create();
 
-  // 合盖/唤醒是任务栏按钮重建最集中的时刻：resume / unlock-screen 后把每只宠物重新摘一次。
+  // 合盖/唤醒后同步窗口可见性，并把每只宠物重新从任务栏摘掉。
   // powerMonitor 只能在 ready 之后使用，所以挂在这里而不是模块顶层。
-  const reassertTaskbar = () => {
-    for (const win of petWindows.state.windows.values()) petWindows.keepOffTaskbar(win);
-  };
-  powerMonitor.on('resume', reassertTaskbar);
-  powerMonitor.on('unlock-screen', reassertTaskbar);
+  powerMonitor.on('resume', petWindows.resume);
+  powerMonitor.on('unlock-screen', petWindows.resume);
 
   // Shift+左键点宠物弹出的 AI 用量面板（单例窗口，首次打开才建）
   const usageWindow = createUsageWindow({

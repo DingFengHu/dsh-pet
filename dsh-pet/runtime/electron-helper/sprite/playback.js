@@ -55,6 +55,7 @@ Object.assign(PetSprite.prototype, {
         if (this.playback === playbackId) this.playback = null;
         this.reportPlayback(playbackId, 'failed', why === 'video error' ? 'decode-error' : 'asset-load');
       }
+      this.resumeIdle();
     };
     const loadTimer = window.setTimeout(() => loadGuard('10s 超时'), 10000);
     el.onerror = () => loadGuard('video error');
@@ -77,6 +78,8 @@ Object.assign(PetSprite.prototype, {
       this.front = this.front === 0 ? 1 : 0;
       this.pending = null;
       this.playback = playbackId || null;
+      const deferred = this.idleDeferred;
+      this.idleDeferred = false;
       el.style.transform = this.facing === 'right' ? 'scaleX(-1)' : '';
       el.play()
         .then(() => {
@@ -85,9 +88,14 @@ Object.assign(PetSprite.prototype, {
         })
         .catch(() => {
           // 自动播放被拒 / 元素不可播：如实回 failed，不改播放控制
-          if (!playbackId) return;
-          if (this.playback === playbackId) this.playback = null;
-          this.reportPlayback(playbackId, 'failed', 'play-rejected');
+          if (playbackId) {
+            if (this.playback === playbackId) this.playback = null;
+            this.reportPlayback(playbackId, 'failed', 'play-rejected');
+          }
+          if (deferred && gen === this.gen) {
+            this.idleDeferred = true;
+            this.resumeIdle();
+          }
         });
       // 点击 Q 弹：等新动画就位后才压（压的是新点击动画的首帧，与浏览器一致）
       if (this.pendingSquash) {
@@ -193,12 +201,24 @@ Object.assign(PetSprite.prototype, {
     );
   },
 
+  resumeIdle() {
+    if (!this.idleDeferred || this.windowHidden || this.pending) return;
+    this.idleDeferred = false;
+    if (!this.dragState.active) this.playIdle();
+  },
+
   // 动画链（纯逻辑在 shared）
   playIdle() {
     // 占用锁：锁生效时不掷骰。这里是随机链的唯一入口（动画播完才会走到），一句判断就把随机动画、
     // 随机转向与自主走位一起停住——宠物停在最后一帧，等持锁者的下一条指令（走 /anim，不经这里）。
     if (this.frozen) return;
     this.stopMove();
+    // 首段仍照常加载（窗口在 ready-to-show 之前也可能处于隐藏状态）。
+    // 只暂停后续自主链，不打断点播、工作动画、提醒、朗读或播放回执。
+    if (this.windowHidden && this.gen > 0) {
+      this.idleDeferred = true;
+      return;
+    }
     const { animations, animationWeights } = { animations: this.animations, animationWeights: this.weights };
     const roll = Math.random();
     // 宠物固定：掷骰时把「转向 / 移动」两档权重按 0 算，随机链不再让宠物自己翻朝向或走开；

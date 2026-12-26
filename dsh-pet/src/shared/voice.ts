@@ -10,6 +10,7 @@
  */
 import { ROUTE_PATH } from './constants.ts';
 import type { VoiceTarget } from './state.ts';
+import { playSpeech, requestSpeech } from './voice-playback.ts';
 
 /** 当前音色；空串 = 不指定，由宿主用默认音色。 */
 let voiceName = '';
@@ -53,31 +54,10 @@ export type VoiceUtteranceEvent =
  */
 export const VOICE_SPEECH_MAX_CHARS = 60;
 
-/**
- * 客户端等合成结果的上限（ms）。
- *
- * 比宿主侧的总超时（28s）再宽一点：让宿主先超时并回结构化失败，
- * 客户端这道只是兜底，避免上游挂住时气泡上的转圈永远停不下来。
- */
-const SPEAK_TIMEOUT_MS = 30_000;
-
-/**
- * 合成请求的超时信号；自动播报与手动点播共用同一份口径。
- * @param extra - 可选的外部中止信号（推送被「知道了」时用），与超时任一触发即中止。
- */
-function speakSignal(extra?: AbortSignal): AbortSignal {
-  const timeout = AbortSignal.timeout(SPEAK_TIMEOUT_MS);
-  return extra ? AbortSignal.any([timeout, extra]) : timeout;
-}
-
-/**
- * 一条正在合成或播放的推送朗读。`key` 是提醒 id：点「知道了」只停这一条，不误伤别的声音。
- * `release` 在音频就绪后才有：暂停并释放 blob。
- */
+/** 一条正在合成或播放的推送朗读。点「知道了」只停同一提醒 id 的声音。 */
 interface AlertPlayback {
   readonly key: string;
   readonly controller: AbortController;
-  release: (() => void) | null;
 }
 
 /** 还没念完的推送朗读；念完、失败或被停止都会移出。 */
@@ -205,9 +185,9 @@ export function setVoiceEnabled(enabled: unknown): void {
  */
 export function speakAlert(text: string, key = ''): void {
   if (!text || surface !== 'desktop') return;
-  const playback: AlertPlayback = { key, controller: new AbortController(), release: null };
+  const playback: AlertPlayback = { key, controller: new AbortController() };
   alertPlaybacks.add(playback);
-  void speakIfEnabled(text, playback).finally(() => alertPlaybacks.delete(playback));
+  void speakIfEnabled(text, playback.controller.signal).finally(() => alertPlaybacks.delete(playback));
 }
 
 /**
@@ -220,7 +200,6 @@ export function stopAlertSpeech(key: string): void {
     if (playback.key !== key) continue;
     alertPlaybacks.delete(playback);
     playback.controller.abort();
-    playback.release?.();
   }
 }
 
@@ -284,16 +263,16 @@ export async function isQuietNow(): Promise<boolean> {
 }
 
 /** 确认配置后再播；桌面端首次调用会顺手拉一次 `/config`。 */
-async function speakIfEnabled(text: string, playback?: AlertPlayback): Promise<void> {
+async function speakIfEnabled(text: string, signal?: AbortSignal): Promise<void> {
   await loadConfigOnce();
-  if (playback?.controller.signal.aborted) return;
+  if (signal?.aborted) return;
   if (!voiceEnabled) {
     setVoiceState('idle');
     return;
   }
   // 必须在报 start 之前问：报了再收，气泡会按「念完了」提前消失。
   const quiet = await isQuietNow();
-  if (playback?.controller.signal.aborted) return;
+  if (signal?.aborted) return;
   if (quiet) {
     setVoiceState('idle');
     return;
@@ -303,75 +282,24 @@ async function speakIfEnabled(text: string, playback?: AlertPlayback): Promise<v
   emitUtterance({ kind: 'start', seq, text });
   setVoiceState('loading');
   try {
-    await speak(speechSlice(text), playback);
+    const blob = await requestSpeech(voiceBase, speechSlice(text), voiceName, signal);
+    await playSpeech(blob, voiceVolume, signal, () => {
+      if (seq === utteranceSeq) setVoiceState('ready');
+    });
+  } catch {
+    // 上一句迟到的失败或取消不能覆盖下一句的角标。
+    if (seq === utteranceSeq) setVoiceState(signal?.aborted ? 'idle' : 'failed');
   } finally {
     // 成功、失败、超时都走这里：气泡在等这个收尾，漏一次就永远挂着。
     emitUtterance({ kind: 'end', seq, text });
   }
 }
 
-/** 请求合成并播放；任何一步失败都落到 `failed`（气泡上留一个静音喇叭，而不是干脆没图标）。 */
-async function speak(text: string, playback?: AlertPlayback): Promise<void> {
-  const stopped = (): boolean => playback?.controller.signal.aborted === true;
-  let objectUrl: string | undefined;
-  try {
-    const response = await fetch(voiceBase + '/voice/speak', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ text, ...(voiceName ? { voice: voiceName } : {}) }),
-      signal: speakSignal(playback?.controller.signal),
-    });
-    if (stopped()) {
-      setVoiceState('idle');
-      return;
-    }
-    if (!response.ok || !(response.headers.get('content-type') ?? '').includes('audio')) {
-      setVoiceState('failed');
-      return;
-    }
-    const blob = await response.blob();
-    // 合成期间被「知道了」：音频不再播放
-    if (stopped()) {
-      setVoiceState('idle');
-      return;
-    }
-    objectUrl = URL.createObjectURL(blob);
-    const audio = new Audio(objectUrl);
-    audio.volume = voiceVolume;
-    // play() 完成只代表开始播放。真正播完、出错、被停时才通知气泡收尾。
-    await new Promise<void>((resolve, reject) => {
-      audio.onended = () => resolve();
-      audio.onerror = () => reject(new Error('audio playback failed'));
-      if (playback) {
-        playback.release = () => {
-          audio.pause();
-          resolve();
-        };
-      }
-      setVoiceState('ready');
-      if (stopped()) return resolve();
-      void audio.play().catch(reject);
-    });
-  } catch {
-    /* 含超时：气泡已经显示，失败也不能反过来打断渲染，只把图标换成静音喇叭；被用户停掉不算失败 */
-    if (stopped()) {
-      setVoiceState('idle');
-      return;
-    }
-    setVoiceState('failed');
-  } finally {
-    if (objectUrl) URL.revokeObjectURL(objectUrl);
-  }
-}
-
-/** 手动点播时正在响的那个音频；新的一句先掐掉旧的，避免两句话叠在一起。 */
-let manualAudio: HTMLAudioElement | null = null;
+/** 同一时间只保留一次手动点播，包括仍在请求合成的那一句。 */
+let manualPlayback: AbortController | null = null;
 
 /** 手动点播对外暴露的阶段；`idle` = 没在放（含被打断），`failed` = 合成没成功。 */
 export type SpeakPhase = 'idle' | 'loading' | 'playing' | 'failed';
-
-/** 手动点播的世代号：新的点播会作废旧请求的阶段回调，避免旧回调清掉新状态。 */
-let manualSeq = 0;
 
 /**
  * 手动播报一句（对话面板的喇叭按钮用）。
@@ -389,43 +317,20 @@ export function speakText(text: string, onPhase?: (phase: SpeakPhase) => void): 
 
 /** 请求合成并播放手动点播；失败静默，不打断面板交互。 */
 async function playManual(text: string, onPhase?: (phase: SpeakPhase) => void): Promise<void> {
-  const token = ++manualSeq;
-  await loadConfigOnce();
-  if (manualAudio) {
-    manualAudio.pause();
-    manualAudio = null;
-  }
-  if (token !== manualSeq) return; // 等配置期间又被点了一次：这次直接让位
-  onPhase?.('loading');
+  manualPlayback?.abort();
+  const controller = new AbortController();
+  manualPlayback = controller;
+  const { signal } = controller;
   try {
-    const response = await fetch(voiceBase + '/voice/speak', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ text, ...(voiceName ? { voice: voiceName } : {}) }),
-      signal: speakSignal(),
-    });
-    if (token !== manualSeq) return;
-    if (!response.ok || !(response.headers.get('content-type') ?? '').includes('audio')) {
-      onPhase?.('failed');
-      return;
-    }
-    const objectUrl = URL.createObjectURL(await response.blob());
-    if (token !== manualSeq) return;
-    const audio = new Audio(objectUrl);
-    audio.volume = voiceVolume;
-    audio.onended = () => {
-      URL.revokeObjectURL(objectUrl);
-      if (manualAudio === audio) {
-        manualAudio = null;
-        onPhase?.('idle');
-      }
-    };
-    audio.onerror = () => URL.revokeObjectURL(objectUrl);
-    manualAudio = audio;
-    onPhase?.('playing');
-    await audio.play();
+    await loadConfigOnce();
+    if (signal.aborted) return;
+    onPhase?.('loading');
+    const blob = await requestSpeech(voiceBase, text, voiceName, signal);
+    await playSpeech(blob, voiceVolume, signal, () => onPhase?.('playing'));
+    if (!signal.aborted) onPhase?.('idle');
   } catch {
-    /* 含超时：面板里还有文字，不弹错误打断阅读，只把按钮换成失败态 */
-    if (token === manualSeq) onPhase?.('failed');
+    if (!signal.aborted) onPhase?.('failed');
+  } finally {
+    if (manualPlayback === controller) manualPlayback = null;
   }
 }

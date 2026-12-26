@@ -109,11 +109,13 @@ const externalPendingSchema = z
   .strict();
 /** Host 内部持久化提醒，比共享 UI 契约多带 profile 与 kind。 */
 export const pendingSchema = z.union([hermesPendingSchema, huniuPendingSchema, externalPendingSchema]);
+/** 包括首次接入时建立的 cron 基线，不自动淘汰任何旧确认。 */
+export const HERMES_HISTORY_LIMIT = 2048;
 /** 自有状态严格验证，不覆盖损坏文件。 */
 export const diskSchema = z
   .object({
     stateVersion: z.literal(1),
-    dismissed: z.array(alertId).max(2048),
+    dismissed: z.array(alertId).max(HERMES_HISTORY_LIMIT),
     pending: z.array(pendingSchema).max(512),
     baselineProfiles: z.array(profile).max(32),
     /** dfh.8 的旧字段，只为读旧状态文件保留，不再使用。 */
@@ -283,7 +285,7 @@ export function foldSnapshot(previous: HermesDisk, snapshot: HermesSnapshot): He
       });
     }
   }
-  if (dismissed.size > 2048 || pending.size > 512) throw new Error('state-capacity-exceeded');
+  if (dismissed.size > HERMES_HISTORY_LIMIT || pending.size > 512) throw new Error('state-capacity-exceeded');
   for (const entry of snapshot.profiles) {
     if (complete(entry.name, ['profiles', 'discovery', 'gateway', 'jobs'])) baselineProfiles.add(entry.name);
   }

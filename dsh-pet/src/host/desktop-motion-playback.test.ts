@@ -10,6 +10,7 @@ import { PlaybackStore } from './playback/store.ts';
 function loadSprite(scripts: string[], globals: Record<string, unknown>) {
   const ctx = vm.createContext({
     navigator: { platform: 'Win32' },
+    CONFIG: { refScreenPx: 0 },
     BASE: '',
     window: { __dshPetDebug: {} },
     ...globals,
@@ -70,6 +71,194 @@ test('弹簧位置指令在不同帧率下停稳，提交小数目标，释放�
       assert.equal(pet.pos.x, 729);
       assert.equal(pet.pos.y, 410);
     }
+  }
+});
+
+test('按住不动时拖拽弹簧收敛停帧，再移动可唤醒，松手后旧回调无效', () => {
+  for (const hz of [30, 60, 144]) {
+    for (const power of [0.1, 1, 5]) {
+      let time = 0;
+      const queue: Array<() => void> = [];
+      const pet = loadSprite(['sprite/motion'], {
+        S: { springStep },
+        performance: { now: () => time },
+        requestAnimationFrame: (fn: () => void) => queue.push(fn),
+        cancelAnimationFrame() {},
+      });
+      let sent = 0;
+      Object.assign(pet, {
+        pos: { x: 50, y: 100 },
+        physics: { throwPower: power },
+        dragFollow: null,
+        dragFollowToken: 0,
+        sendBounds(x: number, y: number) {
+          pet.pos = { x: Math.round(x), y: Math.round(y) };
+          sent++;
+        },
+      });
+      for (const target of [
+        { x: 729.2, y: 410.1 },
+        { x: 320.7, y: 40.6 },
+      ]) {
+        pet.dragTarget = target;
+        pet.startDragFollow();
+        pet.startDragFollow();
+        assert.equal(queue.length, 1);
+        for (let i = 0; i < hz * 10 && queue.length; i++) {
+          time += 1000 / hz;
+          queue.shift()!();
+        }
+        assert.equal(queue.length, 0);
+        assert.equal(pet.dragFollow, null);
+        assert.deepEqual(pet.pos, { x: Math.round(target.x), y: Math.round(target.y) });
+      }
+      const previous = sent;
+      pet.startDragFollow();
+      pet.stopDragFollow();
+      queue.shift()!();
+      assert.equal(sent, previous);
+    }
+  }
+});
+
+test('拖到屏幕边缘不会持续追屏外坐标，反向移动不带上屏外速度', () => {
+  let time = 0;
+  const queue: Array<() => void> = [];
+  const pet = loadSprite(['sprite/motion'], {
+    S: { springStep },
+    performance: { now: () => time },
+    requestAnimationFrame: (fn: () => void) => queue.push(fn),
+  });
+  Object.assign(pet, {
+    pos: { x: 1590, y: 70 },
+    physics: { throwPower: 1 },
+    dragTarget: { x: 1775, y: 70 },
+    dragFollowToken: 0,
+    dragFollow: null,
+    sendBounds(x: number) {
+      pet.pos.x = Math.min(1752, Math.round(x));
+    },
+  });
+  function move(frames: number) {
+    pet.startDragFollow();
+    for (let i = 0; i < frames && queue.length; i++) {
+      time += 1000 / 60;
+      queue.shift()!();
+    }
+  }
+  move(36);
+  assert.equal(pet.pos.x, 1752);
+  assert.equal(queue.length, 0);
+  pet.dragTarget = { x: 1746, y: 70 };
+  move(5);
+  assert.ok(pet.pos.x < 1752);
+});
+
+test('屏幕适配只在落位后合并检查，输入期间停表，释放后等移动结束', () => {
+  const timers: Array<() => void> = [];
+  const pet = loadSprite(['sprite/input', 'sprite/screen-fit'], {
+    CONFIG: { refScreenPx: 1440 },
+    window: { __dshPetDebug: {}, setTimeout: (fn: () => void) => timers.push(fn) },
+  });
+  let fits = 0;
+  Object.assign(pet, {
+    dragState: { active: false },
+    posFollow: null,
+    throwRef: null,
+    moveRef: null,
+    pendingMove: null,
+    fitScreenScale() {
+      fits++;
+    },
+    syncInputRegions() {},
+    markPoseDirty() {},
+    reportWindow() {},
+    fitWindow: () => ({ ...pet.pos, offsetX: 0, offsetY: 0 }),
+  });
+  for (let i = 0; i < 120; i++) pet.sendBounds(i, i);
+  assert.equal(timers.length, 1);
+  pet.menuOpen = true;
+  pet.syncInputBusy();
+  timers.shift()!();
+  pet.sendBounds(40, 50);
+  assert.equal(timers.length, 0);
+  pet.moveRef = 1;
+  pet.menuOpen = false;
+  pet.syncInputBusy();
+  timers.shift()!();
+  assert.equal(fits, 0);
+  pet.moveRef = null;
+  timers.shift()!();
+  assert.equal(fits, 1);
+  assert.equal(timers.length, 0);
+});
+
+test('隐藏后暂停下一段自主动画，前台只恢复一次，不抢占新的点播', () => {
+  const pet = loadSprite(['sprite/playback'], {
+    S: { rollKind: () => 'idle', pick: () => 'idle' },
+  });
+  let plays = 0;
+  Object.assign(pet, {
+    pet: {},
+    dragState: { active: false },
+    animations: { idle: ['idle'] },
+    gen: 0,
+    windowHidden: true,
+    stopMove() {},
+    playOnce() {
+      plays++;
+    },
+  });
+  pet.playIdle();
+  assert.equal(plays, 1, '启动仍要加载首段');
+  pet.gen = 1;
+  pet.playIdle();
+  assert.equal(plays, 1);
+  pet.windowHidden = false;
+  pet.resumeIdle();
+  pet.resumeIdle();
+  assert.equal(plays, 2);
+  pet.windowHidden = true;
+  pet.playIdle();
+  pet.pending = { anim: 'other', once: true };
+  pet.switchTo('other', true, 'request');
+  assert.equal(pet.pending.playbackId, 'request');
+  pet.windowHidden = false;
+  pet.resumeIdle();
+  assert.equal(plays, 2);
+});
+
+test('隐藏期间新点播加载失败，显示发生在失败前后都只恢复一次', () => {
+  for (const visibleFirst of [true, false]) {
+    let resumed = 0;
+    const pet = loadSprite(['sprite/playback'], {
+      window: { setTimeout: () => 1, clearTimeout() {} },
+      S: {},
+    });
+    Object.assign(pet, {
+      pet: { id: 'a' },
+      windowHidden: true,
+      gen: 1,
+      front: 0,
+      idleDeferred: true,
+      dragState: { active: false },
+      videoB: Object.assign(new EventTarget(), { load() {} }),
+      playIdle() {
+        resumed++;
+      },
+      reportPlayback() {},
+    });
+    pet.switchTo('next', true, 'request');
+    if (visibleFirst) {
+      pet.windowHidden = false;
+      pet.resumeIdle();
+    }
+    assert.equal(resumed, 0);
+    pet.videoB.onerror();
+    assert.equal(resumed, visibleFirst ? 1 : 0);
+    pet.windowHidden = false;
+    pet.resumeIdle();
+    assert.equal(resumed, 1);
   }
 });
 

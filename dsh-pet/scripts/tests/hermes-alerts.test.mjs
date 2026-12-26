@@ -522,6 +522,93 @@ test('批量确认中有一条失败：报错可重试，已确认的不再重�
   );
 });
 
+test('永久确认剩余 100 条才提示，确认失败和等待同步优先', async (t) => {
+  const local = { ...alert, title: '虎妞', historyRemaining: 101 };
+  const app = await open(t, snapshot([local]));
+  const status = app.page.getByRole('status');
+  assert.equal(await status.textContent(), '');
+  await app.update(snapshot([{ ...local, historyRemaining: 100 }]));
+  await app.page.getByText('确认记录仅剩 100 条').waitFor();
+  assert.deepEqual(app.writes, []);
+  app.setAck((route) => route.fulfill({ json: { ok: false } }));
+  await button(app, '知道了').click();
+  await app.page.getByText('确认失败，请重试', { exact: true }).waitFor();
+  app.setAck((route) => route.fulfill({ json: { ok: true } }));
+  await button(app, '知道了').click();
+  await app.page.getByText('已确认，等待同步', { exact: true }).waitFor();
+});
+
+test('原生小气泡满额不另起提醒或重念，余量恢复后原条目可重试', async (t) => {
+  const app = await native(t);
+  await app.page.evaluate(
+    (alert) => {
+      window.spoken = [];
+      S = { ...S, isQuietNow: async () => false, speakAlert: (text) => window.spoken.push(text) };
+      WORK_AREAS = [{ x: 0, y: 0, width: 300, height: 260 }];
+      nativeSprite.sendBounds(0, 0);
+      window.setRemaining = (counter, historyRemaining) =>
+        applyHermesAlertsLeaf({
+          counter,
+          data: { petId: 'blue', alerts: [{ ...alert, historyRemaining }], stale: false },
+        });
+      setRemaining(1, 1);
+      setRemaining(2, 0);
+    },
+    { ...alert, title: '虎妞' },
+  );
+  const status = app.page.getByRole('status');
+  assert.match(await status.textContent(), /确认记录已满.*暂不能确认.*备份.*扩容/);
+  assert.deepEqual(app.writes, []);
+  const layout = await app.page.evaluate(() => {
+    const status = document.querySelector('[role=status]');
+    const text = status.getBoundingClientRect();
+    const buttons = document.querySelector('.dsh-pet-hermes-actions').getBoundingClientRect();
+    const bounds = nativeSprite.visibleClampRect();
+    return {
+      fits:
+        text.left >= bounds.x &&
+        text.right <= bounds.x + bounds.w &&
+        text.top >= bounds.y &&
+        text.bottom <= buttons.top &&
+        buttons.bottom <= bounds.y + bounds.h,
+      readable: status.scrollWidth <= status.clientWidth && parseFloat(getComputedStyle(status).fontSize) >= 12,
+      spoken,
+    };
+  });
+  const speech = ['虎妞说：' + alert.message + '。'];
+  assert.deepEqual(layout, { fits: true, readable: true, spoken: speech });
+  app.setAck((route) => route.fulfill({ json: { ok: false, reason: 'hermes-history-full' } }));
+  await button(app, '知道了').click();
+  await app.page.getByText('未确认的提醒已保留').waitFor();
+  assert.equal(await button(app, '知道了').isDisabled(), true);
+  await app.page.evaluate(() => setRemaining(3, 101));
+  assert.equal(await status.textContent(), '');
+  app.setAck((route) => route.fulfill({ json: { ok: true } }));
+  await button(app, '知道了').click();
+  await app.page.getByText('已确认，等待同步').waitFor();
+  assert.deepEqual(
+    app.writes.map((w) => w.body.id),
+    [alert.id, alert.id],
+  );
+  assert.deepEqual(await app.page.evaluate(() => spoken), speech);
+});
+
+test('额度恢复的快照先到，旧确认的满额响应不锁住重试', async (t) => {
+  const local = { ...alert, title: '虎妞', historyRemaining: 0 };
+  const app = await open(t, snapshot([local]));
+  app.setAck(async (route) => {
+    await app.update(snapshot([{ ...local, historyRemaining: 1 }]));
+    await app.page.getByText('确认记录仅剩 1 条').waitFor();
+    return route.fulfill({ json: { ok: false, reason: 'hermes-history-full' } });
+  });
+  const response = app.page.waitForResponse(/\/hermes\/ack$/);
+  await button(app, '知道了').click();
+  await response;
+  await button(app, '知道了').waitFor();
+  assert.match(await app.page.getByRole('status').textContent(), /确认记录仅剩 1 条/);
+  assert.equal(await button(app, '知道了').isEnabled(), true);
+});
+
 test('历史已满仍能确认后面的提醒，先到的快照不会抹掉容量提示', async (t) => {
   const app = await open(t, snapshot(three.slice(0, 2)));
   await button(app, '下一条').click();

@@ -3,7 +3,7 @@
  *
  * 线性化后 CSS 像素 = 物理像素 ÷ CONFIG.scale，所以换缩放只需三步：改 CONFIG.scale 并请主进程同步
  * 页面缩放、按新比例重新导入物理几何、让脚底中点停在原来的物理位置。拖拽/抛掷/走路/菜单等输入
- * 期间绝不切换（位置由输入或物理驱动），由 renderer.js 的低频定时器在空闲时调用。
+ * 期间绝不切换（位置由输入或物理驱动），只在落位或交互结束后排一次检查。
  * PetSprite 由 sprite.js 定义，本文件只往原型上挂方法，必须在其后加载。
  * @module dsh-pet/runtime/electron-helper/sprite-screen-fit
  */
@@ -13,6 +13,17 @@
 const SCREEN_FIT_EPSILON = 0.01;
 
 Object.assign(PetSprite.prototype, {
+  /** 连续移动共用一次检查。菜单、提醒等可能长期打开，由 syncInputBusy 交还输入时再排。 */
+  queueScreenFit() {
+    if (this.screenFitTimer != null || this._inputBusy) return;
+    this.screenFitTimer = window.setTimeout(() => {
+      this.screenFitTimer = null;
+      if (this.inputBusy()) return;
+      if (!this.screenFitIdle()) this.queueScreenFit();
+      else this.fitScreenScale();
+    }, 500);
+  },
+
   /** 此刻能否安全切换缩放：任何运动或输入进行中都不行。 */
   screenFitIdle() {
     return (

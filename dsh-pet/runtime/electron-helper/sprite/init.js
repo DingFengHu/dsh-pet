@@ -39,12 +39,11 @@ Object.assign(PetSprite.prototype, {
     // 拖拽抛掷物理（纯计算在 shared）：弹簧跟随包围盒左上角，松手按指针轨迹估速 → 抛掷
     this.dragTrail = []; // 指针轨迹采样（screenX/Y + performance.now()，初速估算用）
     this.dragTarget = null;
-    this.dragVel = { vx: 0, vy: 0 };
     this.dragFollow = null; // 弹簧跟随 rAF handle
     this.dragFollowToken = 0;
     this.throwRef = null; // 抛掷 rAF handle
     this.throwToken = 0;
-    // 位置指令的跟随 rAF（spring 与 line 共用）：与拖拽跟手分开——这条有终点，收敛或到点必须自己收掉。
+    // 位置指令和拖拽跟手可以独立停止；两条弹簧都在收敛后释放 rAF。
     this.posFollow = null;
     this.posFollowToken = 0;
     this.space = null; // 抛掷空间（逐屏 AABB）缓存；显示器变化时由 relayout() 置空重建

@@ -27,7 +27,7 @@ const job = (at: string, status = 'error') => ({
 });
 const view = (state: PollStateStore) =>
   state.read().sections.hermesAlerts.data as {
-    alerts: { id: string; title: string; message: string; url?: string }[];
+    alerts: { id: string; title: string; message: string; url?: string; historyRemaining?: number }[];
     stale: boolean;
     error?: string;
   };
@@ -238,6 +238,43 @@ test('2048 tombstone 不逐出旧确认，容量满时新确认拒绝且提醒�
   }
 });
 
+test('只向需要永久确认的提醒发布剩余额度，跨预警线后重启不写入额外字段', async (t) => {
+  const { dir, file, state } = await fixture();
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dismissed = Array.from({ length: 1947 }, (_, i) => makeAlertId('huniu', [String(i)]));
+  await writeFile(file, JSON.stringify({ stateVersion: 1, dismissed, pending: [], baselineProfiles: ['default'] }));
+  const options = { file, state, petId: () => 'main' };
+  const alerts = createHermesAlerts(options);
+  await alerts.accept(snapshot({ jobs: [job('new')] }));
+  await alerts.pushHuniu('new', '示例');
+  await alerts.pushExternal(ext());
+  const entries = view(state).alerts;
+  const external = entries.find((a) => a.title.startsWith('Claude'))!;
+  assert.equal('historyRemaining' in external, false);
+  assert.deepEqual(
+    entries.filter((a) => a !== external).map((a) => a.historyRemaining),
+    [101, 101, 101],
+  );
+  assert.equal(await alerts.ack(external.id), true);
+  assert.equal(view(state).alerts[0]!.historyRemaining, 101);
+  assert.equal(await alerts.ack(view(state).alerts[0]!.id), true);
+  assert.deepEqual(
+    view(state).alerts.map((a) => a.historyRemaining),
+    [100, 100],
+  );
+  assert.ok(!JSON.stringify(view(state)).includes(dismissed[0]!));
+  alerts.stop();
+  const raw = await readFile(file, 'utf8');
+  assert.ok(!raw.includes('historyRemaining'));
+  const restarted = createHermesAlerts(options);
+  await restarted.initialize();
+  assert.deepEqual(
+    view(state).alerts.map((a) => a.historyRemaining),
+    [100, 100],
+  );
+  assert.equal(await readFile(file, 'utf8'), raw);
+});
+
 test('历史满额只拒绝需要永久记录的确认，精确确认外部消息仍然成功', async (t) => {
   const { dir, file, state } = await fixture();
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -247,6 +284,8 @@ test('历史满额只拒绝需要永久记录的确认，精确确认外部消�
   await alerts.pushHuniu('new', '新消息');
   await alerts.pushExternal(ext({ source: 'windows', kind: 'task-failed' }));
   const [blocked, external] = view(state).alerts;
+  assert.equal(blocked!.historyRemaining, 0);
+  assert.equal(external!.historyRemaining, undefined);
   const call = async (id: string) => {
     const result = await handleHermesRoutes({ hermesAlerts: alerts } as PetRouteDeps, {
       rest: 'hermes/ack',

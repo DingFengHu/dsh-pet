@@ -57,7 +57,7 @@ export interface FileLoggerOptions {
   maxBytes?: number;
   /** 超过上限后保留的尾部大小，默认 512 KiB */
   keepBytes?: number;
-  /** 定时 flush 间隔，默认 1000ms */
+  /** 一批日志从首行开始最多等待多久再 flush，默认 1000ms */
   flushIntervalMs?: number;
   /** 攒够多少条立即 flush，默认 64 */
   flushThreshold?: number;
@@ -119,6 +119,12 @@ export function createFileLogger(options: FileLoggerOptions): FileLogger {
   /** 已离开 pending、尚未提交到文件的文本；退出与 dispose 靠它补写。 */
   let activeChunk = '';
   let flushing: Promise<void> | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const cancelFlush = (): void => {
+    if (timer === undefined) return;
+    clearTimeout(timer);
+    timer = undefined;
+  };
   let disposed = false;
   /** 目录只建一次（首次 flush 时）；失败后不再重试，日志静默降级 */
   let dirReady: Promise<void> | null = null;
@@ -177,9 +183,15 @@ export function createFileLogger(options: FileLoggerOptions): FileLogger {
     // dispose 之后 app 的退出清理还会记录日志，此时没有定时器与 exit 钩子，只能同步落盘
     if (disposed) flushSync();
     else if (pending.length >= threshold) void flush();
+    else if (timer === undefined && !flushing) {
+      // 从首行开始计时，不用每条续期。写盘中的新行由 flush 的循环接手。
+      timer = setTimeout(() => void flush(), flushMs);
+      timer.unref?.(); // 退出时由 exit 钩子同步补齐
+    }
   };
 
   const flush = async (): Promise<void> => {
+    cancelFlush();
     // 循环而不是「等一次就返回」：调用方在写入过程中调 flush 时，缓冲里可能还有后到的行，
     // 只等当前那次写盘会把它们留在内存里（表现为「最后几条日志不见了」）。
     for (;;) {
@@ -210,12 +222,6 @@ export function createFileLogger(options: FileLoggerOptions): FileLogger {
     }
   };
 
-  const timer = setInterval(() => {
-    void flush();
-  }, flushMs);
-  // 不阻止进程退出：宿主该退就退，最后一批由下面的 exit 钩子同步补齐
-  timer.unref?.();
-
   // exit 里异步 IO 不会执行，只能同步补写；不截断——退出路径上不值得再读一次文件
   const onExit = (): void => flushSync();
   process.once('exit', onExit);
@@ -231,7 +237,7 @@ export function createFileLogger(options: FileLoggerOptions): FileLogger {
     dispose(): void {
       if (disposed) return;
       disposed = true;
-      clearInterval(timer);
+      cancelFlush();
       // 先摘钩子再同步补写：写完就不需要 exit 兜底，之后记录的日志由 push 的 disposed 分支落盘
       process.removeListener('exit', onExit);
       flushSync();

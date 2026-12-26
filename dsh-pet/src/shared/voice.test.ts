@@ -14,6 +14,8 @@
  */
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
+// 替身只用 Promise 和 queueMicrotask，等一轮事件循环即可观察整个播放流程。
+import { setImmediate as flush } from 'node:timers/promises';
 
 import {
   VOICE_SPEECH_MAX_CHARS,
@@ -85,11 +87,6 @@ function stubBrowser(sink?: { volumes: number[] }, autoEnd = true): () => void {
     URL.createObjectURL = previousCreate;
     URL.revokeObjectURL = previousRevoke;
   };
-}
-
-/** 让排在后面的异步旁路跑完（播放是 void 出去的，不 await）。 */
-async function flush(): Promise<void> {
-  for (let round = 0; round < 20; round++) await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 describe('playSayVoice —— 这一句该不该念', () => {

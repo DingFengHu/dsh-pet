@@ -94,7 +94,10 @@ async function boot() {
     sprites = [new PetSprite(pet)];
     window.__dshPetDebug.configOk = true;
     window.__dshPetDebug.spriteCount = sprites.length;
-    for (const s of sprites) s.playIdle();
+    for (const s of sprites) {
+      s.windowHidden = windowHidden;
+      s.playIdle();
+    }
     startLoops();
   } catch (e) {
     const msg = '配置加载失败：' + (e && e.message ? String(e.message) : String(e));
@@ -163,13 +166,15 @@ window.addEventListener('resize', () => {
   }
 });
 
-// 逐屏尺寸适配：小分辨率屏上按比例缩小（见 sprite/screen-fit.js）。低频轮询，空闲落定后才切换。
-const SCREEN_FIT_TICK_MS = 500;
-if (CONFIG.refScreenPx > 0) {
-  setInterval(() => {
-    for (const s of sprites) s.fitScreenScale();
-  }, SCREEN_FIT_TICK_MS);
-}
+// 隐藏期间不再抽下一段随机动画，恢复时只接续真正停在空闲入口的宠物。
+let windowHidden = false;
+window.petBridge?.onWindowHidden?.((hidden) => {
+  windowHidden = hidden;
+  for (const s of sprites) {
+    s.windowHidden = hidden;
+    if (!hidden) s.resumeIdle();
+  }
+});
 
 injectAssets();
 void boot();

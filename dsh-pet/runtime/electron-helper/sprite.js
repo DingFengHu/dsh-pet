@@ -125,6 +125,8 @@ class PetSprite {
     this.stopDragFollow();
     this.stopSquash();
     this.stopMove();
+    if (this.screenFitTimer != null) window.clearTimeout(this.screenFitTimer);
+    if (this.poseTimer != null) window.clearTimeout(this.poseTimer);
     this.el.remove();
   }
 
@@ -181,6 +183,7 @@ class PetSprite {
     if (this.tipOn) this.renderTip();
     // 实况标脏（节流上报，见 markPoseDirty）：所有位移都收口在本函数，所以这里一处就够
     this.markPoseDirty();
+    if (CONFIG.refScreenPx > 0) this.queueScreenFit();
   }
 
   // 角落/边距 → 本体位置；拖拽后按会话内位置（比例）还原。

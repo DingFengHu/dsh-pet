@@ -7,7 +7,25 @@
  */
 'use strict';
 
+// 拖拽和位置指令共用的弹簧。将亚像素位置留在驱动内，避免每帧用窗口的整数坐标重新起步。
+function advancePositionSpring(p, x, y, dt, power) {
+  const steps = Math.min(8, Math.max(1, Math.ceil(30 * power * dt)));
+  const h = Math.min(dt / steps, 1 / 30 / power);
+  for (let i = 0; i < steps; i++) {
+    p.vx = S.springStep(p.vx, p.x, x, h, power);
+    p.vy = S.springStep(p.vy, p.y, y, h, power);
+    p.x += p.vx * h;
+    p.y += p.vy * h;
+  }
+  return Math.abs(x - p.x) < 0.5 && Math.abs(y - p.y) < 0.5 && Math.abs(p.vx) < 1 && Math.abs(p.vy) < 1;
+}
+
 Object.assign(PetSprite.prototype, {
+  // 只合并途中重复的像素。初次落位、最终落点、缩放、抛掷速度等仍走完整的 sendBounds。
+  sendMotionFrame(x, y) {
+    if (Math.round(x) !== this.pos.x || Math.round(y) !== this.pos.y) this.sendBounds(x, y);
+  },
+
   startMoveDrive(el) {
     const pm = this.pendingMove;
     if (!pm || this.moveRef !== null) return;
@@ -28,7 +46,7 @@ Object.assign(PetSprite.prototype, {
       // 否则规划往左、驱动往右，走完再跳回原本的方向。
       else ratioX = startRatio + (targetRatio - startRatio) * ((t - leadSec) / travelWindow);
       // 移动的是窗口（宠物包围盒跟随）；本体在窗口内的偏移由 sendBounds 按钳制情况算
-      this.sendBounds(ratioX * W - this.halfW, startYRatio * H - this.halfH);
+      this.sendMotionFrame(ratioX * W - this.halfW, startYRatio * H - this.halfH);
       if (t < duration - tailSec) {
         this.moveRef = requestAnimationFrame(step);
       } else {
@@ -58,13 +76,14 @@ Object.assign(PetSprite.prototype, {
       this.dragFollow = null;
     }
     this.dragTarget = null;
-    this.dragVel = { vx: 0, vy: 0 };
   },
 
   /** rAF 弹簧跟随：窗口朝拖拽目标过阻尼追赶（不再硬贴指针），抹平高频抖动 */
   startDragFollow() {
     if (this.dragFollow !== null) return;
     const token = ++this.dragFollowToken;
+    const p = { ...this.pos, vx: 0, vy: 0 };
+    const power = this.physics.throwPower || 1;
     let last = performance.now();
     const step = () => {
       if (this.dragFollowToken !== token) return;
@@ -76,14 +95,22 @@ Object.assign(PetSprite.prototype, {
       const now = performance.now();
       const dt = Math.min((now - last) / 1000, 1 / 30);
       last = now;
-      const vel = this.dragVel;
-      let x = this.pos.x;
-      let y = this.pos.y;
-      vel.vx = S.springStep(vel.vx, x, target.x, dt, this.physics.throwPower);
-      vel.vy = S.springStep(vel.vy, y, target.y, dt, this.physics.throwPower);
-      x += vel.vx * dt;
-      y += vel.vy * dt;
-      this.sendBounds(x, y); // 移动的是窗口（this.pos 实时更新）；本体偏移由 sendBounds 统一算
+      if (advancePositionSpring(p, target.x, target.y, dt, power)) {
+        this.dragFollow = null; // 指针不动就停，下次 pointermove 负责唤醒
+        this.sendBounds(target.x, target.y);
+        return;
+      }
+      this.sendMotionFrame(p.x, p.y);
+      // 被屏幕边界钳住时，以可达位置为准。下一次 pointermove 会提供新目标，
+      // 不能把屏外积累的距离和速度带回，也不能一直追一个不可达的位置。
+      if (this.pos.x !== Math.round(p.x)) {
+        p.x = target.x = this.pos.x;
+        p.vx = 0;
+      }
+      if (this.pos.y !== Math.round(p.y)) {
+        p.y = target.y = this.pos.y;
+        p.vy = 0;
+      }
       this.dragFollow = requestAnimationFrame(step);
     };
     this.dragFollow = requestAnimationFrame(step);
@@ -236,7 +263,7 @@ Object.assign(PetSprite.prototype, {
           this.customPos = { rx: fx, ry: fy };
           return;
         }
-        this.sendBounds(fromX + (px - fromX) * p, fromY + (py - fromY) * p);
+        this.sendMotionFrame(fromX + (px - fromX) * p, fromY + (py - fromY) * p);
         this.posFollow = requestAnimationFrame(step);
       };
       this.posFollow = requestAnimationFrame(step);
@@ -244,32 +271,20 @@ Object.assign(PetSprite.prototype, {
     }
     // spring：过阻尼弹簧跟随——没有行程时间，靠收敛判定自己收尾
     let last = performance.now();
-    const vel = { vx: 0, vy: 0 };
-    // sendBounds 会按窗口像素取整，不能把取整后的 this.pos 反馈给下一步积分。
-    let { x, y } = this.pos;
+    const p = { ...this.pos, vx: 0, vy: 0 };
     const power = this.physics.throwPower || 1;
     const step = () => {
       if (this.posFollowToken !== token) return;
       const now = performance.now();
       const dt = Math.min((now - last) / 1000, 1 / 30);
       last = now;
-      // 高力度会放大阻尼项，低帧率时细分以免反向振荡。限制每帧步数及每步的有效时长。
-      const steps = Math.min(8, Math.max(1, Math.ceil(30 * power * dt)));
-      const h = Math.min(dt / steps, 1 / 30 / power);
-      for (let i = 0; i < steps; i++) {
-        vel.vx = S.springStep(vel.vx, x, px, h, power);
-        vel.vy = S.springStep(vel.vy, y, py, h, power);
-        x += vel.vx * h;
-        y += vel.vy * h;
-      }
-      // 收敛判定：足够近且足够慢 → 精确落位并提交。拖拽跟手靠指针松手结束，这条得自己判。
-      if (Math.abs(px - x) < 0.5 && Math.abs(py - y) < 0.5 && Math.abs(vel.vx) < 1 && Math.abs(vel.vy) < 1) {
+      if (advancePositionSpring(p, px, py, dt, power)) {
         this.posFollow = null;
         this.sendBounds(px, py);
         this.customPos = { rx: fx, ry: fy };
         return;
       }
-      this.sendBounds(x, y);
+      this.sendMotionFrame(p.x, p.y);
       this.posFollow = requestAnimationFrame(step);
     };
     this.posFollow = requestAnimationFrame(step);

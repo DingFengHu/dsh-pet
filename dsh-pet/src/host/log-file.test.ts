@@ -56,6 +56,39 @@ describe('纯函数', () => {
 });
 
 describe('createFileLogger', () => {
+  test('空闲不挂定时器，首行只排一次，自动落盘、手动刷新和退出后均停表', async (t) => {
+    const file = join(dir, 'on-demand.log');
+    const timers = new Set<() => void>();
+    t.mock.method(globalThis, 'setInterval', () => assert.fail('不应轮询空缓冲'));
+    t.mock.method(globalThis, 'setTimeout', (fn: () => void) => {
+      timers.add(fn);
+      return fn;
+    });
+    t.mock.method(globalThis, 'clearTimeout', (fn: () => void) => timers.delete(fn));
+    const logger = createFileLogger({ file });
+    try {
+      logger.debug('ignored');
+      assert.equal(timers.size, 0);
+      logger.info('first');
+      const [first] = timers;
+      logger.warn('second');
+      assert.deepEqual([...timers], [first]);
+      first();
+      logger.info('during write');
+      await logger.flush();
+      assert.equal(timers.size, 0);
+      logger.info('manual');
+      await logger.flush();
+      assert.equal(timers.size, 0);
+      logger.warn('last');
+      assert.equal(timers.size, 1);
+    } finally {
+      logger.dispose();
+    }
+    assert.equal(timers.size, 0);
+    assert.equal(readFileSync(file, 'utf8').trim().split('\n').length, 5);
+  });
+
   test('未达阈值且未到间隔时不落盘', async () => {
     const file = join(dir, 'lazy.log');
     const logger = createFileLogger({ file, flushThreshold: 10, flushIntervalMs: 60_000 });
