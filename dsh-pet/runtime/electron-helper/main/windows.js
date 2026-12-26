@@ -45,9 +45,17 @@ function createWindows({
   const input = createWindowInput(dpi);
   /** 宠物间碰撞 broker 状态：petId -> { x, y, vx, vy, size, bottomPad } */
   const petStates = new Map();
+  let petStateTimer = null;
+
+  function cancelPetBroadcast() {
+    if (petStateTimer === null) return;
+    clearTimeout(petStateTimer);
+    petStateTimer = null;
+  }
 
   /** 把当前全量宠物状态广播给所有窗口（碰撞检测的共享站场）。 */
   function broadcastPetStates() {
+    cancelPetBroadcast();
     const states = {};
     for (const [pid, s] of petStates) {
       states[pid] = { x: s.x, y: s.y, vx: s.vx, vy: s.vy, size: s.size, bottomPad: s.bottomPad };
@@ -57,11 +65,15 @@ function createWindows({
     }
   }
 
-  /** 记录/更新一只宠物的状态并广播。 */
+  /** 状态逐帧入表。单窗没有碰撞对象，多窗合并 16ms 内的更新，发送时取最新值。 */
   function updatePetState(petId, partial) {
-    const prev = petStates.get(petId) || { x: 0, y: 0, vx: 0, vy: 0, size: 0, bottomPad: 0 };
-    petStates.set(petId, Object.assign({}, prev, partial));
-    broadcastPetStates();
+    const prev = petStates.get(petId);
+    if (windows.size > 1 && prev && Object.keys(partial).every((key) => partial[key] === prev[key])) return;
+    const state = prev || { x: 0, y: 0, vx: 0, vy: 0, size: 0, bottomPad: 0 };
+    petStates.set(petId, Object.assign(state, partial));
+    if (windows.size < 2 || petStateTimer !== null) return;
+    petStateTimer = setTimeout(broadcastPetStates, 16);
+    petStateTimer.unref?.();
   }
 
   /** 桌面几何：逐屏工作区、外接矩形、主屏下标；边界判定必须走 areas 的并集而不是 hull。 */
@@ -306,6 +318,7 @@ function createWindows({
    */
   function closeAllPetWindows() {
     // 整批关闭时无需逐只向即将销毁的窗口广播。
+    cancelPetBroadcast();
     petStates.clear();
     stopTaskbarWatchdog();
     for (const win of windows.values()) {

@@ -15,6 +15,7 @@ function createWindowInput(dpi) {
   const inputBusy = new Map();
   const inputRegions = new Map(); // 菜单/聊天框局部矩形与拖拽标记
   const offBodyMs = new Map();
+  const overBody = new Set(); // 上一拍光标落在身体上的窗口
 
   /** Electron 没有取值 API，所有翻转都经此出口，穿透期间保留 forward。 */
   function setWindowIgnore(win, ignore) {
@@ -36,7 +37,13 @@ function createWindowInput(dpi) {
         const ignoring = windowIgnore.get(win.id) !== false;
         const busy = inputBusy.get(win.id) === true;
         const margin = winMargins.get(win.id);
-        const inMargin = !busy && pointerZone(bounds, point, margin) === 'margin';
+        const zone = pointerZone(bounds, point, margin);
+        // 鱼自己游走时没有 mousemove。只在刚离开身体的那一拍通知，拖拽和面板期间不补发。
+        if (zone === 'body') overBody.add(win);
+        else if (overBody.delete(win) && !busy && !win.webContents.isDestroyed() && !win.webContents.isCrashed()) {
+          win.webContents.send('pet:pointer-left');
+        }
+        const inMargin = !busy && zone === 'margin';
         const nextMs = inMargin ? (offBodyMs.get(win.id) ?? 0) + POINTER_POLL_MS : 0;
         offBodyMs.set(win.id, nextMs);
         const next = decideWindowIgnore(bounds, point, ignoring, busy, nextMs, inputRegions.get(win.id), margin);
@@ -47,6 +54,7 @@ function createWindowInput(dpi) {
 
   function hide(win) {
     visible.delete(win);
+    overBody.delete(win);
     offBodyMs.delete(win.id);
     if (visible.size || pointerTimer === null) return;
     clearInterval(pointerTimer);

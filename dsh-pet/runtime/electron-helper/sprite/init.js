@@ -194,25 +194,44 @@ Object.assign(PetSprite.prototype, {
     // 点击穿透：窗口默认整窗穿透，光标进出身体命中区时翻转可交互；穿透期间 mousemove 由主进程
     // 转发进来（forward:true），mouseleave 保证光标离开窗口立即恢复穿透。
     window.addEventListener('mousemove', (e) => this.onMouseMove(e), { signal: ac.signal });
+    const clearHover = () => {
+      this.hoverBody = false;
+      this.tipCursor = null;
+      this.setTip(false);
+    };
     window.addEventListener(
       'blur',
       () => {
         // 切到其它应用后旧菜单不该继续占着透明窗口；丢失松手时也释放拖拽。
         this.closeMenu();
         if (this.dragState.active) this.onPointerUp();
+        clearHover();
         if (!this.todoOpen) this.setInteractive(false);
       },
       { signal: ac.signal },
     );
-    window.addEventListener(
-      'mouseleave',
+    const onLeave = () => {
+      if (this.menuOpen) this.closeMenu();
+      if (this.dragState.active) return;
+      clearHover();
+      // 拖选提醒文字时，即使光标移出窗口也要保留松手事件。
+      if (!this.todoOpen && !this.textSelecting) this.setInteractive(false);
+    };
+    window.addEventListener('mouseleave', onLeave, { signal: ac.signal });
+    document.addEventListener('mouseleave', onLeave, { signal: ac.signal });
+
+    // 鱼游走或托盘隐藏时可能没有 DOM 离窗事件。启动重试会复用窗口，只退订当前实例。
+    const offLeft = window.petBridge?.onPointerLeft?.(clearHover);
+    const offHidden = window.petBridge?.onWindowHidden?.((hidden) => {
+      if (hidden) clearHover();
+    });
+    ac.signal.addEventListener(
+      'abort',
       () => {
-        // 光标离开窗口：菜单若开着立刻收起（窗口内 DOM，离开即不可达），再恢复穿透。
-        // 拖拽中与待办面板开着都不恢复：前者会绕过 busy 并丢失 pointerup，后者要留光标回来操作面板。
-        this.closeMenu();
-        if (!this.todoOpen && !this.dragState.active) this.setInteractive(false);
+        offLeft?.();
+        offHidden?.();
       },
-      { signal: ac.signal },
+      { once: true },
     );
 
     this.subscribeCollision();
@@ -226,7 +245,6 @@ Object.assign(PetSprite.prototype, {
     this.others = {}; // petId -> {x,y,vx,vy,size,bottomPad}（其它宠物的最新状态，来自主进程广播）
     this.throwState = null; // 飞行中的实时状态（被撞查询 / 其它窗碰撞检测时上报用）
     this.pressScoreFired = false; // 按下瞬间已触发过积分（pointerdown 即触发；click 据此不重复弹，同浏览器）
-    this.lastFlightReport = 0;
     if (window.petBridge && window.petBridge.onFlightStates) {
       const offStates = window.petBridge.onFlightStates((states) => {
         if (!states || typeof states !== 'object') return;

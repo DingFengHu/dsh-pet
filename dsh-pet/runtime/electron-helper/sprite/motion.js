@@ -154,24 +154,14 @@ Object.assign(PetSprite.prototype, {
       // Q 弹、地面摩擦与 atRest 判定都会漏。普通甩抛算出 1 步，与单步积分逐位相同。
       const substeps = S.throwSubsteps(state.vx, state.vy, dt);
       let res = S.throwStepRegion(state, dt / substeps, sp, this.physics, lockScreen);
+      // 高速砸地后可能在同一帧弹离。逐步保留触底记录，位置和速度仍取最后一步。
+      let hitFloor = res.contacts.includes('floor');
       for (let i = 1; i < substeps && !res.atRest; i++) {
         res = S.throwStepRegion(res, dt / substeps, sp, this.physics, lockScreen);
+        hitFloor ||= res.contacts.includes('floor');
       }
       state = { x: res.x, y: res.y, vx: res.vx, vy: res.vy };
       this.throwState = state;
-      // 上报飞行状态（节流 ~30ms）：主进程 broker 汇聚后广播，其它窗口据此做跨窗碰撞检测；
-      // broker 协议单位是物理像素，这里 ×scale。
-      if (window.petBridge && window.petBridge.reportFlight && now - this.lastFlightReport > 30) {
-        window.petBridge.reportFlight({
-          x: toScreen(state.x),
-          y: toScreen(state.y),
-          vx: toScreen(state.vx),
-          vy: toScreen(state.vy),
-          size: toScreen(this.size),
-          bottomPad: toScreen(this.bottomPad),
-        });
-        this.lastFlightReport = now;
-      }
       // 宠物间碰撞（仅 petCollision 开启）：飞行中的自己撞到其它宠物 → 动量弹开
       if (this.physics && this.physics.petCollision) {
         const myBody = S.bodyPixelBox({ x: state.x, y: state.y, size: this.size, bottomPad: this.bottomPad });
@@ -198,14 +188,14 @@ Object.assign(PetSprite.prototype, {
         }
       }
       this.sendBounds(res.x, res.y);
-      // 落地 Q 弹：只在空中→地面转换帧触发一次，力度随冲击速度；「地面」是当前所在屏的底边。
+      // 只在真正触底时挤压，撞侧墙或穿过上下屏接缝不算。弹离底边后才允许下一次挤压。
       const curBounds = sp.bounds[res.screen] || sp.bounds[0];
-      const grounded = curBounds ? res.y >= curBounds.maxY - 1 : false;
-      if (res.bounced && grounded && !prevGrounded) {
+      const nearFloor = curBounds ? res.y >= curBounds.maxY - 1 : false;
+      if (hitFloor && !prevGrounded) {
         const frontEl = this.front === 0 ? this.videoA : this.videoB;
         this.startSquash(frontEl, S.landingSquash(fallingVy));
       }
-      prevGrounded = grounded;
+      prevGrounded = (hitFloor || prevGrounded) && nearFloor;
       if (res.atRest) {
         this.throwRef = null;
         this.throwState = null;
